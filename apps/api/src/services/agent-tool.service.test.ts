@@ -807,6 +807,8 @@ function createService(
         updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
         resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
         remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
         webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
         listServed: () => Effect.fail(new TestFailure({ message: 'not used' })),
         listActive: workspaceId =>

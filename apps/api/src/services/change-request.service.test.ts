@@ -184,6 +184,8 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     deployNeedsSshAgent: false,
     subscriptionsBlocked: null,
     projectPlatform: null,
+    surfaceOfferJson: null,
+    readinessReadingJson: null,
     createdAt: now,
     updatedAt: now,
     ...overrides

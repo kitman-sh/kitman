@@ -1,0 +1,139 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "658de582-4e12-4440-8b8b-f054a1685784",
+  "prevIds": [
+    "3c7abeca-59b5-4c1e-8073-5b8d12ad7d0f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "surface_offer_json"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.surface_offer_json",
+        "n|col|public.repo_bindings.surface_offer_json",
+        "e|col|public.repo_bindings.surface_offer_json"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "readiness_reading_json"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.readiness_reading_json",
+        "n|col|public.repo_bindings.readiness_reading_json",
+        "e|col|public.repo_bindings.readiness_reading_json"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_bindings"
+      ],
+      "writes": [
+        "s|ck|public.repo_bindings.repo_bindings_surface_offer_check",
+        "n|ck|public.repo_bindings.repo_bindings_surface_offer_check",
+        "e|ck|public.repo_bindings.repo_bindings_surface_offer_check",
+        "n|con|public.repo_bindings.repo_bindings_surface_offer_check"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.repo_bindings.surface_offer_json"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_bindings"
+      ],
+      "writes": [
+        "s|ck|public.repo_bindings.repo_bindings_readiness_reading_check",
+        "n|ck|public.repo_bindings.repo_bindings_readiness_reading_check",
+        "e|ck|public.repo_bindings.repo_bindings_readiness_reading_check",
+        "n|con|public.repo_bindings.repo_bindings_readiness_reading_check"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.repo_bindings.readiness_reading_json"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "surface_offer_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "readiness_reading_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "repo_bindings_surface_offer_check",
+        "value": "\"surface_offer_json\" IS NULL OR (jsonb_typeof(\"surface_offer_json\") = 'object' AND \"surface_offer_json\"->'declined' = 'true'::jsonb AND jsonb_typeof(\"surface_offer_json\"->'by') = 'string' AND length(\"surface_offer_json\"->>'by') >= 1 AND jsonb_typeof(\"surface_offer_json\"->'at') = 'string')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "repo_bindings_readiness_reading_check",
+        "value": "\"readiness_reading_json\" IS NULL OR (jsonb_typeof(\"readiness_reading_json\") = 'object' AND jsonb_typeof(\"readiness_reading_json\"->'frontends') = 'array' AND jsonb_typeof(\"readiness_reading_json\"->'hasSurface') = 'boolean' AND jsonb_typeof(\"readiness_reading_json\"->'readAt') = 'string')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

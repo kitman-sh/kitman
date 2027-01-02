@@ -44,6 +44,22 @@ export const seedDelivery = (now: Date) =>
     const db = yield* TasksDb
     const ago = (days: number) => toDate(now.getTime() - days * 86400000)
 
+    yield* db.insert(repoBindings).values({
+      ...scope,
+      ...forge,
+      id: id('repo/storefront'),
+      name: 'storefront',
+      defaultTargetBranch: 'main',
+      credentialRefsJson: [],
+      readinessReadingJson: {
+        frontends: [{ directory: 'apps/storefront', kind: 'nuxt' }],
+        hasSurface: false,
+        checks: 'resolved',
+        sources: ['kitman.config.ts'],
+        readAt: ago(1).toISOString()
+      }
+    })
+
     for (const [name, tag, days, previousTag] of [
       ['search', '1.0.0', 120, null],
       ['search', '1.1.0', 7, '1.0.0'],

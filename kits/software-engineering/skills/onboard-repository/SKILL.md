@@ -55,6 +55,24 @@ export default defineRepository({
 
 A `kitman.config.ts` replaces the conventions entirely, so once you write one, declare every check in it. Run `kitman validate` on it, and `kitman surface run <name> -- true` for each Surface it declares, which fails when the Surface does not come up.
 
+## 3b. Offer a Surface when a frontend is detected
+
+When readiness reports `offerSurface: true` or the onboarding Task asks about adding a Surface, ask the person with a `Question` whether to add a Surface before writing one (recommended: yes), with options naming each published capture package and `"Something else"`:
+
+- `@kitman-sh/capture-agent-browser` (web apps)
+- `@kitman-sh/capture-agent-desktop` (desktop apps)
+- `Something else`
+
+On **yes**, write a `surfaces` entry in `kitman.config.ts` with:
+
+- `paths` covering the app's directory, for example `['apps/web/**']`
+- a `ready` hook
+- `capture: { module: '<chosen-capture-package>' }` (or the tool the person chose for `"Something else"`)
+
+Then run `kitman validate` and `kitman surface run <name> -- true` to confirm the Surface comes up.
+
+On **no**, write no `surfaces` entry and call `declineSurfaceOffer` for the repository's `RepoBinding` so Kitman stops offering it.
+
 ## 4. Prove each check
 
 Run `kitman verify run` from the repository's root, or from the binding's directory in a monorepo. Every check it lists must pass. When one fails, fix the task, not the code it checks, unless the Task says otherwise; when a check cannot pass without a change to the code, leave it out and say why in your Output.

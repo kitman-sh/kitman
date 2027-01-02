@@ -525,6 +525,50 @@ export const declaredReleaseCommand = (root: string, file: string) =>
         }
   })
 
+const resolveRelativeConfig = (
+  located: Located,
+  chain: readonly Located[]
+): Effect.Effect<ResolvedRepositoryConfig, string, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* () {
+    const own = yield* evaluateFile(located.root, located.file).pipe(
+      Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
+    )
+
+    const extended: ResolvedRepositoryConfig[] = []
+
+    for (const entry of own.extends ?? []) {
+      const source = yield* parseExtendsEntry(entry)
+
+      if (source.kind !== 'relative') continue
+      const next = yield* locateRelative(located, entry)
+      const visited = [...chain, located]
+
+      yield* requireNoCycle(visited, next)
+
+      extended.push(yield* resolveRelativeConfig(next, visited))
+    }
+
+    return resolveExtended(own, located.label, extended)
+  })
+
+/**
+ * The Surface names declared by the config at `file` in `root`, merging relative `extends` (including `false`
+ * removals) without fetching npm or git presets. Only needs `FileSystem` and `Path`.
+ */
+export const declaredSurfaceNames = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const { checkout, entry } = yield* openCheckout(root, file)
+    const fail = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+
+    const resolved = yield* resolveRelativeConfig(
+      { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      []
+    ).pipe(Effect.mapError(fail))
+
+    return Object.keys(resolved.profile.surfaces ?? {})
+  })
+
 /** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */
 export const evaluateRepositoryConfig = (root: string, file: string) =>
   Effect.map(resolveRepositoryConfig(root, file), resolved => resolved.profile)

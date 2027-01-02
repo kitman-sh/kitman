@@ -117,6 +117,8 @@ describe('RepoBinding routes', () => {
               updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
               resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
               remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
               webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
               listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
             })
@@ -249,6 +251,8 @@ describe('RepoBinding routes', () => {
               }),
             resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -368,6 +372,8 @@ describe('RepoBinding routes', () => {
               }),
             resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -441,6 +447,8 @@ describe('RepoBinding routes', () => {
             updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
             resolve: () => Effect.succeed(binding),
             remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
             webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
             listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))
@@ -458,7 +466,13 @@ describe('RepoBinding routes', () => {
         Context.add(
           RepositoryReadinessService,
           RepositoryReadinessService.of({
-            of: repository => Effect.sync(() => (asked.push(repository.id), { checks: 'none', sources: [] }))
+            of: repository =>
+              Effect.sync(
+                () => (
+                  asked.push(repository.id),
+                  { checks: 'none', sources: [], frontends: [], hasSurface: false, offerSurface: false }
+                )
+              )
           })
         )
       )
@@ -473,7 +487,15 @@ describe('RepoBinding routes', () => {
       const response = yield* read()
 
       expect(response.status).toBe(200)
-      yield* Effect.promise(() => expect(response.json()).resolves.toEqual({ checks: 'none', sources: [] }))
+      yield* Effect.promise(() =>
+        expect(response.json()).resolves.toEqual({
+          checks: 'none',
+          sources: [],
+          frontends: [],
+          hasSurface: false,
+          offerSurface: false
+        })
+      )
 
       member = false
       expect((yield* read()).status).toBe(403)
@@ -493,6 +515,8 @@ describe('RepoBinding routes', () => {
           updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
           resolve: () => Effect.fail(new TestFailure({ message: 'not used' })),
           remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          declineSurfaceOffer: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          reofferSurface: () => Effect.fail(new TestFailure({ message: 'not used' })),
           webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
           listActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
           listServed: () => Effect.fail(new TestFailure({ message: 'not used' }))

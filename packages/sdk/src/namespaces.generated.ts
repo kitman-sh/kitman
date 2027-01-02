@@ -267,6 +267,8 @@ export interface KitmanSdkNamespaces {
     readonly list: ClientMethod<'listRepoBindings'>
     readonly create: ClientMethod<'createRepoBinding'>
     readonly readiness: ClientMethod<'getRepositoryReadiness'>
+    readonly declineSurfaceOffer: ClientMethod<'declineSurfaceOffer'>
+    readonly reofferSurface: ClientMethod<'reofferSurface'>
     readonly remove: ClientMethod<'removeRepoBinding'>
     readonly move: ClientMethod<'moveRepoBinding'>
     readonly getTeamSettings: ClientMethod<'getTeamDeliverySettings'>
