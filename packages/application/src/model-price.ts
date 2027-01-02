@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   canonicalPriceModelId,
   ChoiceRecord,
   computeAttemptPriceUsd,
@@ -24,6 +25,7 @@ import {
   type PriceUsdAttribution,
   type SignalAttribution
 } from '@kitman/core'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { currentDate } from '@kitman/core/time'
 import {
   modelPriceOverrideRevisions,
@@ -534,6 +536,17 @@ export const setModelPriceOverride = (
 
         const canonicalModel = canonicalPriceModelId(harness, trimmedModel)
 
+        // Serialize concurrent first-time creates for the same scope key so FOR UPDATE cannot miss an uninserted row.
+        const scopeLockKey = `model_price_override:${encodeUnknownJsonStringSync([
+          owner.workspaceId,
+          owner.teamId ?? null,
+          canonicalModel,
+          harness ?? null,
+          profile?.id ?? null
+        ])}`
+
+        yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${scopeLockKey}, 0))`)
+
         const matchWhere = and(
           eq(modelPriceOverrides.workspaceId, owner.workspaceId),
           owner.teamId === undefined
@@ -704,8 +717,11 @@ export interface AttemptPriceSource {
   readonly completedAt: Date | null
 }
 
-const samePriceAttribution = (a: SignalAttribution | null, b: PriceUsdAttribution): boolean =>
-  JSON.stringify(a ?? null) === JSON.stringify(b)
+const samePriceAttribution = (a: SignalAttribution | null, b: PriceUsdAttribution): boolean => {
+  if (a === null) return false
+
+  return canonicalJson(a) === canonicalJson(b)
+}
 
 /**
  * Resolves the effective price and emits or supersedes the `price.usd` Signal for a StepAttempt.

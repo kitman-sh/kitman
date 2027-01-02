@@ -26,7 +26,7 @@ import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { eq } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -1576,6 +1576,162 @@ describe('experiment side attempts (KIT-837)', () => {
           expect(message).not.toContain('deadlock')
         }
       }
+    })
+  )
+
+  it.live('emits and supersedes price.usd on settled side attempts and late ranModel with reused tokensLease', () =>
+    Effect.gen(function* () {
+      const fixture = yield* run(seedFixture({ maxConcurrentRuns: 1 }))
+      const owner = { workspaceId: fixture.workspaceId, teamId: fixture.teamId }
+      const { experiment } = yield* run(seedRunningExperiment(owner, fixture.ownerUserId))
+
+      const activePrice = (subjectId: string) =>
+        run(
+          KitmanDb.use(db =>
+            db
+              .select()
+              .from(signals)
+              .where(
+                and(
+                  eq(signals.workspaceId, fixture.workspaceId),
+                  eq(signals.subjectKind, 'attempt'),
+                  eq(signals.subjectId, subjectId),
+                  eq(signals.name, 'price.usd'),
+                  sql`NOT EXISTS (SELECT 1 FROM signals s2 WHERE s2.supersedes = ${signals.id})`
+                )
+              )
+              .orderBy(desc(signals.at), desc(signals.id))
+              .limit(1)
+              .pipe(Effect.map(rows => rows[0]))
+          )
+        )
+
+      // 1. Non-overhead side attempt: complete without model -> unknown price.usd;
+      //    then late report with SAME tokensLease (duplicate tokens) + ranModel -> priced!
+      const queued = yield* run(
+        KitmanDb.use(db =>
+          enqueueExperimentSideAttempt(db, {
+            owner,
+            experimentId: experiment.id,
+            runId: fixture.runId,
+            arm: 'challenger',
+            pairElementId: 'pair-price-1',
+            pinnedCommitSha: 'abcdef0123456789abcdef0123456789abcdef01',
+            checkout: 'read',
+            role: 'reviewer',
+            prompt: 'Review price signal emission',
+            outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+            step: { agent: { id: 'reviewer', extendsChain: ['reviewer'] } }
+          })
+        )
+      )
+
+      const claimedSide = yield* run(claimNext(fixture.claimant))
+      const sideLease = leaseOf(requiredClaimed(claimedSide.work))
+
+      // Simulate a Harness-default execution with no chosen model recorded on claim.
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(stepAttempts)
+            .set({
+              choiceRecordJson: null,
+              launchJson: {
+                role: 'reviewer',
+                agentId: 'reviewer',
+                harness: 'codex',
+                prompt: 'Review price signal emission',
+                outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+                resourceClass: 'io'
+              }
+            })
+            .where(eq(stepAttempts.id, queued.stepAttemptId))
+        )
+      )
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeAgentStep(sideLease, {
+            status: 'completed',
+            tokens: { input: 1_000_000, output: 1_000_000, cached: 0 }
+          })
+        )
+      )
+
+      const initialSidePrice = yield* activePrice(queued.stepAttemptId)
+
+      expect(initialSidePrice?.valueKind).toBe('unknown')
+
+      // Late report reusing the exact same tokensLease + newly discovered ranModel.
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeAgentStep(sideLease, {
+            status: 'completed',
+            tokens: { input: 1_000_000, output: 1_000_000, cached: 0 },
+            ranModel: 'gpt-6.3-astra'
+          })
+        )
+      )
+
+      const updatedSidePrice = yield* activePrice(queued.stepAttemptId)
+
+      expect(updatedSidePrice?.valueKind).toBe('number')
+      expect(updatedSidePrice?.valueNumber).toBeCloseTo(2.5 + 10.0, 10)
+
+      // 2. Normal live attempt: same late ranModel with already-applied tokensLease.
+      const live = yield* run(seedLiveStep(fixture, hoursAgo(1)))
+      const claimedLive = yield* run(claimNext(fixture.claimant))
+      const liveLease = leaseOf(requiredClaimed(claimedLive.work))
+
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(stepAttempts)
+            .set({
+              launchJson: {
+                role: 'builder',
+                agentId: 'builder',
+                harness: 'codex',
+                prompt: 'Live work',
+                outputSchema: { type: 'object' },
+                resourceClass: 'io'
+              },
+              choiceRecordJson: null
+            })
+            .where(eq(stepAttempts.id, live.stepId))
+        )
+      )
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeAgentStep(liveLease, {
+            status: 'failed',
+            failureSummary: 'done',
+            tokens: { input: 1_000_000, output: 0, cached: 0 }
+          })
+        )
+      )
+
+      const initialLivePrice = yield* activePrice(live.stepId)
+
+      expect(initialLivePrice?.valueKind).toBe('unknown')
+
+      // Same tokensLease + late ranModel must still supersede price.usd.
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeAgentStep(liveLease, {
+            status: 'failed',
+            failureSummary: 'done',
+            tokens: { input: 1_000_000, output: 0, cached: 0 },
+            ranModel: 'gpt-6.3-astra'
+          })
+        )
+      )
+
+      const updatedLivePrice = yield* activePrice(live.stepId)
+
+      expect(updatedLivePrice?.valueKind).toBe('number')
+      expect(updatedLivePrice?.valueNumber).toBeCloseTo(2.5, 10)
     })
   )
 })

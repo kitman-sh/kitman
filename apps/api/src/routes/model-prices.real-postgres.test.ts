@@ -330,6 +330,11 @@ contract('model-prices API real-postgres contract', () => {
           input: -1
         })).status
       ).toBe(400)
+
+      // Malformed percent-encoding in :model returns 400 (never URIError / 500).
+      expect((yield* req(ownerApp, 'GET', `/v1/workspaces/${workspaceA}/prices/%E0%A4%A`)).status).toBe(400)
+      expect((yield* req(ownerApp, 'PUT', `/v1/workspaces/${workspaceA}/prices/%ZZ`, { input: 1 })).status).toBe(400)
+      expect((yield* req(ownerApp, 'GET', `/v1/workspaces/${workspaceA}/prices/%E0%A4%A/history`)).status).toBe(400)
     })
   )
 })

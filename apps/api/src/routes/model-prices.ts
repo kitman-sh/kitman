@@ -20,7 +20,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
-import { NotFoundError } from '../http-error'
+import { BadRequestError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
 import { TeamService } from '../services/team-context.service'
@@ -47,6 +47,12 @@ const contextOf = <Context extends object>(context: Context) => {
 }
 
 const workspaceParams = standard(Schema.Struct({ workspaceId: Schema.String }))
+
+const decodeModelParam = (raw: string): Effect.Effect<string, BadRequestError> =>
+  Effect.try({
+    try: () => decodeURIComponent(raw),
+    catch: () => new BadRequestError('Invalid percent-encoding in model parameter')
+  })
 
 const modelParams = standard(Schema.Struct({ workspaceId: Schema.String, model: Schema.String }))
 
@@ -125,7 +131,7 @@ export const ModelPriceRoutes = new Elysia({ tags: ['Prices'] })
             false
           )
 
-          const model = decodeURIComponent(params.model)
+          const model = yield* decodeModelParam(params.model)
 
           // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
           return (yield* KitmanDb.use(db =>
@@ -163,7 +169,7 @@ export const ModelPriceRoutes = new Elysia({ tags: ['Prices'] })
             true
           )
 
-          const model = decodeURIComponent(params.model)
+          const model = yield* decodeModelParam(params.model)
 
           // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
           return (yield* KitmanDb.use(db =>
@@ -202,7 +208,7 @@ export const ModelPriceRoutes = new Elysia({ tags: ['Prices'] })
             false
           )
 
-          const model = decodeURIComponent(params.model)
+          const model = yield* decodeModelParam(params.model)
 
           // SAFETY: Elysia validates this body against the route's declared response schema; nominal types match.
           return (yield* KitmanDb.use(db =>

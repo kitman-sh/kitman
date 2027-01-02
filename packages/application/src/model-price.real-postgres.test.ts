@@ -20,6 +20,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb, KitmanDbLive } from './db'
 import { computeExperimentVerdictsIn } from './experiment-verdicts'
+import { settleExperimentSideAttemptIn } from './experiment-side-attempts'
 import { createModelProfile } from './model-profile'
 import { modelPriceHistory, setModelPriceOverride, showModelPrice } from './model-price'
 import { emitAttemptEndedSignalsIn, supersedeAttemptTokenSignalsIn } from './signal-producers'
@@ -71,9 +72,10 @@ const seedAttemptRow = (input: {
   readonly sequence: number
   readonly attempt?: number
   readonly choiceRecordJson: ChoiceRecord
-  readonly inputTokens: number
-  readonly outputTokens: number
-  readonly cachedTokens: number
+  readonly tokensReported?: boolean | null
+  readonly inputTokens: number | null
+  readonly outputTokens: number | null
+  readonly cachedTokens: number | null
   readonly now: Date
 }) => ({
   id: input.id,
@@ -88,7 +90,7 @@ const seedAttemptRow = (input: {
   inputManifestJson: { manifestVersion: 1, assembledAt: input.now.toISOString(), entries: [] },
   executionJson: { metadata: {} },
   choiceRecordJson: input.choiceRecordJson,
-  tokensReported: true,
+  tokensReported: input.tokensReported === undefined ? true : input.tokensReported,
   inputTokens: input.inputTokens,
   outputTokens: input.outputTokens,
   cachedTokens: input.cachedTokens,
@@ -532,6 +534,21 @@ contract('model-price real-postgres contract', () => {
 
         yield* db.insert(runs).values(seedRunRow({ id: runId, workspaceId, teamId, now: pairTime }))
 
+        let baseTokensReported: boolean | null = true
+        let baseInputTokens: number | null = 1_000_000
+        let baseOutputTokens: number | null = 1_000_000
+        let baseCachedTokens: number | null = 0
+
+        if (i === 30) {
+          baseTokensReported = null
+          baseInputTokens = null
+          baseOutputTokens = null
+          baseCachedTokens = null
+        } else if (i === 31) {
+          baseInputTokens = 1000
+          baseOutputTokens = 1000
+        }
+
         yield* db.insert(stepAttempts).values([
           seedAttemptRow({
             id: baseAttId,
@@ -541,10 +558,14 @@ contract('model-price real-postgres contract', () => {
             stepKey: 's1',
             sequence: 1,
             attempt: 1,
-            choiceRecordJson: makeChoice({ harness: 'claude', model: 'opus' }),
-            inputTokens: 1_000_000,
-            outputTokens: 1_000_000,
-            cachedTokens: 0,
+            choiceRecordJson: makeChoice({
+              harness: i === 31 ? 'codex' : 'claude',
+              model: i === 31 ? 'uncatalogued-xyz' : 'opus'
+            }),
+            tokensReported: baseTokensReported,
+            inputTokens: baseInputTokens,
+            outputTokens: baseOutputTokens,
+            cachedTokens: baseCachedTokens,
             now: pairTime
           }),
           seedAttemptRow({
@@ -556,9 +577,10 @@ contract('model-price real-postgres contract', () => {
             sequence: 2,
             attempt: 2,
             choiceRecordJson: makeChoice({ harness: 'claude', model: 'haiku' }),
-            inputTokens: 1_000_000,
-            outputTokens: 1_000_000,
-            cachedTokens: 0,
+            tokensReported: i === 30 ? null : true,
+            inputTokens: i === 30 ? null : 1_000_000,
+            outputTokens: i === 30 ? null : 1_000_000,
+            cachedTokens: i === 30 ? null : 0,
             now: pairTime
           })
         ])
@@ -593,14 +615,9 @@ contract('model-price real-postgres contract', () => {
             arm: 'base',
             pinnedCommitSha: 'a'.repeat(40),
             checkout: 'read',
-            status: 'completed',
+            status: 'running',
             attemptNumber: 1,
             overhead: false,
-            tokensReported: true,
-            inputTokens: 1_000_000,
-            outputTokens: 1_000_000,
-            cachedTokens: 0,
-            completedAt: pairTime,
             createdAt: pairTime,
             updatedAt: pairTime
           },
@@ -615,74 +632,28 @@ contract('model-price real-postgres contract', () => {
             arm: 'cheap',
             pinnedCommitSha: 'a'.repeat(40),
             checkout: 'read',
-            status: 'completed',
+            status: 'running',
             attemptNumber: 1,
             overhead: false,
-            tokensReported: true,
-            inputTokens: 1_000_000,
-            outputTokens: 1_000_000,
-            cachedTokens: 0,
-            completedAt: pairTime,
             createdAt: pairTime,
             updatedAt: pairTime
           }
         ])
 
-        if (i < 30) {
-          yield* emitAttemptEndedSignalsIn(
-            db,
-            {
-              id: baseAttId,
-              workspaceId,
-              teamId,
-              status: 'completed',
-              choiceRecordJson: makeChoice({ harness: 'claude', model: 'opus' }),
-              tokensReported: true,
-              inputTokens: 1_000_000,
-              outputTokens: 1_000_000,
-              cachedTokens: 0,
-              failureSummary: null,
-              completedAt: pairTime
-            },
-            pairTime
-          )
-          yield* emitAttemptEndedSignalsIn(
-            db,
-            {
-              id: chalAttId,
-              workspaceId,
-              teamId,
-              status: 'completed',
-              choiceRecordJson: makeChoice({ harness: 'claude', model: 'haiku' }),
-              tokensReported: true,
-              inputTokens: 1_000_000,
-              outputTokens: 1_000_000,
-              cachedTokens: 0,
-              failureSummary: null,
-              completedAt: pairTime
-            },
-            pairTime
-          )
-        } else if (i === 31) {
-          // Uncatalogued model -> price.usd Signal valueKind 'unknown' -> excluded.missingData.
-          yield* emitAttemptEndedSignalsIn(
-            db,
-            {
-              id: baseAttId,
-              workspaceId,
-              teamId,
-              status: 'completed',
-              choiceRecordJson: makeChoice({ harness: 'codex', model: 'uncatalogued-xyz' }),
-              tokensReported: true,
-              inputTokens: 1000,
-              outputTokens: 1000,
-              cachedTokens: 0,
-              failureSummary: null,
-              completedAt: pairTime
-            },
-            pairTime
-          )
+        // Settle through the real side-attempt settlement path (no manual emitAttemptEndedSignalsIn).
+        const [baseAttRow] = yield* db.select().from(stepAttempts).where(eq(stepAttempts.id, baseAttId)).limit(1)
+        const [chalAttRow] = yield* db.select().from(stepAttempts).where(eq(stepAttempts.id, chalAttId)).limit(1)
+
+        if (baseAttRow === undefined || chalAttRow === undefined) {
+          return yield* Effect.die('Expected seeded side step attempts')
         }
+
+        yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            yield* settleExperimentSideAttemptIn(tx, baseAttRow, { status: 'completed' }, pairTime)
+            yield* settleExperimentSideAttemptIn(tx, chalAttRow, { status: 'completed' }, pairTime)
+          })
+        )
       }
 
       const [expRow] = yield* db.select().from(experiments).where(eq(experiments.id, expId)).limit(1)
@@ -702,6 +673,38 @@ contract('model-price real-postgres contract', () => {
       expect(measure?.excluded.missingData).toBe(2)
       expect(measure?.excluded.total).toBe(2)
       expect(measure?.verdict).toBe('better')
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('serializes concurrent first-time setModelPriceOverride calls without unique violation', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const prefix = `mpc-${wallClockMillis().toString(36)}-${createId().slice(0, 6)}`
+      const now = toDate(Date.parse('2027-01-02T12:00:00.000Z'))
+      const { workspaceId, userId } = yield* seedWorkspace(prefix, now)
+
+      const results = yield* Effect.all(
+        [
+          setModelPriceOverride(db, { workspaceId }, 'concurrent-custom-model', {
+            harness: 'claude',
+            input: 1.5,
+            userId
+          }),
+          setModelPriceOverride(db, { workspaceId }, 'concurrent-custom-model', {
+            harness: 'claude',
+            input: 2.5,
+            userId
+          })
+        ],
+        { concurrency: 'unbounded' }
+      )
+
+      expect(results).toHaveLength(2)
+
+      const history = yield* modelPriceHistory(db, { workspaceId }, 'concurrent-custom-model', { harness: 'claude' })
+
+      expect(history.items.map(item => item.revision)).toEqual([1, 2])
+      expect(new Set(history.items.map(item => item.prices.input))).toEqual(new Set([1.5, 2.5]))
     }).pipe(Effect.provide(testLayer))
   )
 })
