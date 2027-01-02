@@ -368,6 +368,10 @@ const numericSignalValueOf = (
     return attemptSignals.get(`${armData.stepAttemptId}\0tokens.cache`)
   }
 
+  if (measureName === 'price.usd') {
+    return attemptSignals.get(`${armData.stepAttemptId}\0price.usd`)
+  }
+
   if (measureName === 'latency.ms') {
     const fromSignal = attemptSignals.get(`${armData.stepAttemptId}\0latency.ms`)
 
@@ -645,6 +649,7 @@ export const computeExperimentVerdictsIn = (
       'tokens.input',
       'tokens.output',
       'tokens.cache',
+      'price.usd',
       'latency.ms',
       'holds.hit'
     ])

@@ -74,6 +74,7 @@ import {
   questions,
   repoBindings,
   runJournalDeferreds,
+  harnessResetEvents,
   runnerHarnessHolds,
   runners,
   runnerWorkspaceAttachments,
@@ -166,7 +167,8 @@ import {
   lockExperimentOfSideAttemptIn,
   markExperimentSideAttemptRunningIn,
   readExperimentSideAttemptOutputIn,
-  recordExperimentSideAttemptTokensIn
+  recordExperimentSideAttemptTokensIn,
+  supersedeExperimentSideAttemptPriceSignalIn
 } from '../experiment-side-attempts'
 import {
   evaluateGuardrailsForRun,
@@ -1150,7 +1152,8 @@ export const agentStepsStore = ({
           agentId: launch.agentId,
           role: launch.role,
           loopRound,
-          existingFacts: earlierLaunch?.facts
+          existingFacts: earlierLaunch?.facts,
+          now
         })
 
         const ruleEvaluation =
@@ -2659,7 +2662,7 @@ export const agentStepsStore = ({
                 ? undefined
                 : yield* holdHarness(
                     tx,
-                    { runnerId: lease.leaseOwnerId, launch: attempt.launchJson },
+                    { runnerId: lease.leaseOwnerId, launch: attempt.launchJson, attemptId: attempt.id },
                     { ...harnessHold, reason },
                     now
                   )
@@ -3171,13 +3174,25 @@ const recordTokens = (
         ? undefined
         : yield* storedRanModel(redactorFor, locked.runId, ranModel)
 
-    if (model !== undefined)
-      yield* tx
+    let ranModelChanged = false
+
+    if (model !== undefined) {
+      const updatedModels = yield* tx
         .update(stepAttempts)
         .set({
           launchJson: sql`jsonb_set(${stepAttempts.launchJson}, '{ranModel}', to_jsonb(${model}::text))`
         })
-        .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
+        .where(
+          and(
+            eq(stepAttempts.id, lease.workUnitId),
+            isNotNull(stepAttempts.launchJson),
+            sql`${stepAttempts.launchJson}->>'ranModel' IS DISTINCT FROM ${model}::text`
+          )
+        )
+        .returning({ id: stepAttempts.id })
+
+      ranModelChanged = updatedModels.length > 0
+    }
 
     // What a Runner reports spent comes only from a Harness that started, so it is the attempt's proof that its agent ran.
     if (harnessRan)
@@ -3186,7 +3201,35 @@ const recordTokens = (
         .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true}'::jsonb` })
         .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
 
-    if (tokens === undefined) return
+    const refreshPriceSignalForLateRanModel = () =>
+      Effect.gen(function* () {
+        if (!ranModelChanged) return
+
+        const [currentAttempt] = yield* tx
+          .select()
+          .from(stepAttempts)
+          .where(eq(stepAttempts.id, lease.workUnitId))
+          .limit(1)
+
+        if (
+          currentAttempt === undefined ||
+          currentAttempt.completedAt === null ||
+          currentAttempt.tokensReported !== true
+        )
+          return
+
+        const now = yield* currentDate
+
+        if (isExperimentSideAttempt(currentAttempt))
+          yield* supersedeExperimentSideAttemptPriceSignalIn(tx, currentAttempt, now)
+        else yield* supersedeAttemptTokenSignalsIn(tx, currentAttempt, now)
+      })
+
+    if (tokens === undefined) {
+      yield* refreshPriceSignalForLateRanModel()
+
+      return
+    }
 
     const [updatedTokens] = yield* tx
       .update(stepAttempts)
@@ -3214,6 +3257,8 @@ const recordTokens = (
         yield* recordExperimentSideAttemptTokensIn(tx, updatedTokens, yield* currentDate)
       else if (updatedTokens.completedAt !== null)
         yield* supersedeAttemptTokenSignalsIn(tx, updatedTokens, yield* currentDate)
+    } else {
+      yield* refreshPriceSignalForLateRanModel()
     }
   })
 
@@ -3588,7 +3633,7 @@ const harnessLiveOn = (tx: Transaction, runnerId: string, harness: string, model
 
 export const holdHarness = (
   tx: Transaction,
-  at: { readonly runnerId: string; readonly launch: ProgramStepLaunch | null },
+  at: { readonly runnerId: string; readonly launch: ProgramStepLaunch | null; readonly attemptId?: string },
   hold: HarnessHold,
   now: Date
 ) =>
@@ -3599,6 +3644,7 @@ export const holdHarness = (
     const reported = plausibleEnd(hold, now)
     const until = reported ?? toDate(now.getTime() + defaultHoldMillis)
     const quotaResetsAt = hold.reason === 'out_of_quota' ? (reported ?? null) : null
+    const model = at.launch?.model ?? ''
 
     // A refusal with no reset leaves a hold that knows its quota's alone, rather than outlast it.
     const end =
@@ -3613,7 +3659,7 @@ export const holdHarness = (
         // The Runner's own Workspace: it may have run a Step of a Workspace its owner attached it to.
         workspaceId: sql`(SELECT ${runners.workspaceId} FROM ${runners} WHERE ${runners.id} = ${at.runnerId})`,
         harness,
-        model: at.launch?.model ?? '',
+        model,
         wayIn: at.launch?.wayIn ?? null,
         reason: hold.reason,
         until,
@@ -3639,6 +3685,26 @@ export const holdHarness = (
         }
       })
       .returning()
+
+    // Record only resets reported by the Harness itself; never the 30-minute stand-in or other hold reasons.
+    if (held !== undefined && hold.reason === 'out_of_quota' && reported !== undefined && at.attemptId !== undefined) {
+      const trimmedModel = model.trim()
+
+      yield* tx
+        .insert(harnessResetEvents)
+        .values({
+          id: createId(),
+          runnerId: at.runnerId,
+          workspaceId: held.workspaceId,
+          harness,
+          model: trimmedModel.length === 0 ? null : trimmedModel,
+          reason: hold.reason,
+          reportedResetAt: reported,
+          reportedAt: now,
+          attemptId: at.attemptId
+        })
+        .onConflictDoNothing()
+    }
 
     if (held !== undefined) {
       const attached = yield* tx

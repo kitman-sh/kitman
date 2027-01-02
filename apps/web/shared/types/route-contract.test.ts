@@ -261,7 +261,9 @@ describe('section tabs', () => {
       { value: 'profiles', label: 'Profiles' },
       { value: 'classifiers', label: 'Classifiers' },
       { value: 'rules', label: 'Rules' },
-      { value: 'experiments', label: 'Experiments' }
+      { value: 'experiments', label: 'Experiments' },
+      { value: 'prices', label: 'Prices' },
+      { value: 'budgets', label: 'Budgets' }
     ])
     expect(agentDetailTabs).toEqual([
       { value: 'overview', label: 'Overview' },

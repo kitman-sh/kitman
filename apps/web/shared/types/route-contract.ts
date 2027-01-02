@@ -51,7 +51,9 @@ export const agentListTabs = [
   { value: 'profiles', label: 'Profiles' },
   { value: 'classifiers', label: 'Classifiers' },
   { value: 'rules', label: 'Rules' },
-  { value: 'experiments', label: 'Experiments' }
+  { value: 'experiments', label: 'Experiments' },
+  { value: 'prices', label: 'Prices' },
+  { value: 'budgets', label: 'Budgets' }
 ] as const
 
 export type AgentListTab = (typeof agentListTabs)[number]['value']

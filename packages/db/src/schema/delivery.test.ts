@@ -50,6 +50,18 @@ describe('provider-neutral delivery schema', () => {
     expect(index(changeRequests, 'change_requests_provider_external_uidx')?.unique).toBe(true)
     expect(getTableName(changeRequestObservations)).toBe('change_request_observations')
     expect(index(changeRequestObservations, 'change_request_observations_request_observed_idx')).toBeUndefined()
+    const baseShaIndex = index(changeRequestObservations, 'change_request_observations_request_base_sha_idx')
+    expect(baseShaIndex).toBeDefined()
+    expect(baseShaIndex?.columns.map(column => (is(column, IndexedColumn) ? column.name : undefined))).toEqual([
+      'change_request_id',
+      'observed_at'
+    ])
+    expect(baseShaIndex?.where).toBeDefined()
+    const observedAtCol = baseShaIndex?.columns[1]
+    expect(is(observedAtCol, IndexedColumn) ? observedAtCol.indexConfig : undefined).toMatchObject({
+      order: 'desc',
+      nulls: 'first'
+    })
     expect(check(changeRequestObservations, 'change_request_observations_status_check')).toBeDefined()
     expect(check(changeRequestObservations, 'change_request_observations_sha_check')).toBeDefined()
     expect(check(changeRequestObservations, 'change_request_observations_digest_check')).toBeDefined()

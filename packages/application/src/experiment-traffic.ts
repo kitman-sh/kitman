@@ -249,6 +249,10 @@ const numericSignalValueOf = (
     return attemptSignals.get(`${data.stepAttemptId}\0tokens.cache`)
   }
 
+  if (measureName === 'price.usd') {
+    return attemptSignals.get(`${data.stepAttemptId}\0price.usd`)
+  }
+
   if (measureName === 'latency.ms') {
     const fromSignal = attemptSignals.get(`${data.stepAttemptId}\0latency.ms`)
 
@@ -464,6 +468,7 @@ export const loadLiveTrafficDataIn = (
         'tokens.input',
         'tokens.output',
         'tokens.cache',
+        'price.usd',
         'latency.ms',
         'holds.hit'
       ]),

@@ -78,7 +78,7 @@ export const signals = pgTable(
     check('signals_subject_kind_check', sql`${table.subjectKind} IN ('attempt', 'step', 'run', 'task', 'impression')`),
     check(
       'signals_name_check',
-      sql`${table.name} IN ('tokens.input', 'tokens.output', 'tokens.cache', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement', 'similar.click', 'similar.suggestion_decision')`
+      sql`${table.name} IN ('tokens.input', 'tokens.output', 'tokens.cache', 'price.usd', 'latency.ms', 'served', 'failed.reason', 'holds.hit', 'finding.fate', 'finding.raised', 'attempts.to_serve', 'rounds.to_green', 'ci.result', 'alignment.verdict', 'cr.merged', 'cr.reverted', 'rework', 'classifier.agreement', 'similar.click', 'similar.suggestion_decision')`
     ),
     check('signals_value_kind_check', sql`${table.valueKind} IN ('number', 'boolean', 'enum', 'unknown')`),
     check(

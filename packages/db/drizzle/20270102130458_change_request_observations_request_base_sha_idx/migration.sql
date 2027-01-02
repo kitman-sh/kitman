@@ -1,0 +1,1 @@
+CREATE INDEX "change_request_observations_request_base_sha_idx" ON "change_request_observations" ("change_request_id","observed_at" DESC) WHERE "base_sha" IS NOT NULL;

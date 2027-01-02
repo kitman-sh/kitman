@@ -8,7 +8,7 @@ import { TaskPriorities } from './task'
  * Value type of a typed Fact in the closed catalogue (ADR-0145).
  * Determines which predicate operators may target the Fact.
  */
-export const FactTypes = ['string', 'id', 'enum', 'int', 'number', 'string_set', 'path', 'path_set'] as const
+export const FactTypes = ['string', 'id', 'enum', 'int', 'number', 'boolean', 'string_set', 'path', 'path_set'] as const
 
 export type FactType = (typeof FactTypes)[number]
 
@@ -19,7 +19,7 @@ export type ExtensibleFactNamespace = (typeof ExtensibleFactNamespaces)[number]
 
 export type FactDefinition =
   | {
-      readonly type: 'string' | 'id' | 'int' | 'number' | 'string_set' | 'path' | 'path_set'
+      readonly type: 'string' | 'id' | 'int' | 'number' | 'boolean' | 'string_set' | 'path' | 'path_set'
       readonly description?: string
     }
   | { readonly type: 'enum'; readonly values: readonly string[]; readonly description?: string }
@@ -132,7 +132,7 @@ export const UnknownFactValue = Schema.Struct({
 
 export const KnownFactValue = Schema.Struct({
   status: Schema.Literal('known'),
-  value: Schema.Union([Schema.String, Schema.Finite, Schema.Array(Schema.String)])
+  value: Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Array(Schema.String)])
 })
 
 export const FactValue = Schema.Union([UnknownFactValue, KnownFactValue])
@@ -156,6 +156,11 @@ export const knownIntFact = (value: number) => ({
 })
 
 export const knownNumberFact = (value: number) => ({
+  status: 'known' as const,
+  value
+})
+
+export const knownBooleanFact = (value: boolean) => ({
   status: 'known' as const,
   value
 })
@@ -187,7 +192,7 @@ export type FactPredicate =
   | { readonly all: readonly FactPredicate[] }
   | { readonly any: readonly FactPredicate[] }
   | { readonly not: FactPredicate }
-  | { readonly fact: string; readonly is: string | number }
+  | { readonly fact: string; readonly is: string | number | boolean }
   | { readonly fact: string; readonly in: readonly (string | number)[] }
   | { readonly fact: string; readonly has: string }
   | { readonly fact: string; readonly hasAny: readonly string[] }
@@ -207,6 +212,8 @@ export const operatorsForFactType = (type: FactType): readonly FactOperator[] =>
     case 'int':
     case 'number':
       return ['is', 'in', 'lt', 'lte', 'gt', 'gte', 'unknown']
+    case 'boolean':
+      return ['is', 'unknown']
     case 'string_set':
       return ['has', 'hasAny', 'unknown']
     case 'path':
@@ -238,6 +245,12 @@ const validateLeafValue = (
       return value === true ? undefined : `Operator "unknown" on Fact "${factName}" requires literal true`
 
     case 'is': {
+      if (definition.type === 'boolean') {
+        return RuntimeType.isBoolean(value)
+          ? undefined
+          : `Operator "is" on Fact "${factName}" of type "boolean" requires a boolean`
+      }
+
       if (isNumericFactType(definition.type)) {
         const ok = definition.type === 'int' ? isIntegerNumber(value) : isFiniteNumber(value)
         const expected = definition.type === 'int' ? 'an integer' : 'a finite number'

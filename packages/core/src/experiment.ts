@@ -548,6 +548,7 @@ const allowedNumericGuardrailSignals = new Set<string>([
   'tokens.input',
   'tokens.output',
   'tokens.cache',
+  'price.usd',
   'latency.ms',
   'attempts.to_serve',
   'holds.hit'
@@ -567,10 +568,6 @@ export const validateExperimentGuardrail = (guardrail: {
   readonly signal: string
   readonly margin?: number | undefined
 }): string | undefined => {
-  if (guardrail.signal === 'price.usd') {
-    return 'Guardrail signal "price.usd" is not available before price tracking (s4-prices).'
-  }
-
   if (guardrail.signal === 'failed.reason') {
     return 'Guardrail signal "failed.reason" is an enum Signal and cannot be used; use "served".'
   }

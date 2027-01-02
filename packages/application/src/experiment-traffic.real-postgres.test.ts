@@ -359,10 +359,10 @@ describe('KIT-847 split and canary Experiments (real Postgres)', () => {
             guardrails: [{ signal: 'failed.reason', margin: 0.1 }]
           },
           {
-            label: 'guardrail on price.usd',
+            label: 'guardrail on finding.fate',
             arms: twoArms,
             steps: [10, 50],
-            guardrails: [{ signal: 'price.usd', margin: 0.1 }]
+            guardrails: [{ signal: 'finding.fate', margin: 0.1 }]
           }
         ]
 

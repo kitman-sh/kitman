@@ -52,6 +52,15 @@ import type {
   ModelProfileHistory,
   ModelProfileList,
   ModelProfileSaved,
+  ModelPriceHistory,
+  ModelPriceList,
+  ModelPriceShow,
+  Budget,
+  BudgetHistory,
+  BudgetList,
+  BudgetPeriod,
+  QuotaBucketView,
+  QuotaView,
   Classifier,
   ClassifierDeleted,
   ClassifierCorrectionResult,
@@ -184,6 +193,7 @@ import {
   ExperimentErrorRateHelp,
   ExperimentUpdate,
   formatExperimentVerdictLines,
+  formatQuotaWindowDuration,
   formatAgentRuleFlags,
   formatAgentRuleMatch,
   isBranchName,
@@ -604,6 +614,11 @@ export type CommandFlags = {
   model?: string
   effort?: string
   contextWindow?: number
+  priceOutput?: number
+  priceCache?: number
+  budgetAmount?: number
+  budgetPeriod?: BudgetPeriod
+  budgetAgent?: string
   revision?: number
   file?: string
   errorRate?: number
@@ -769,6 +784,12 @@ export function runEffect(args: readonly string[]) {
     if (command === 'signals') return yield* signalsCommand(rest)
 
     if (command === 'profile') return yield* profileCommand(args)
+
+    if (command === 'price') return yield* priceCommand(args)
+
+    if (command === 'budget') return yield* budgetCommand(args)
+
+    if (command === 'quota') return yield* quotaCommand(rest)
 
     if (command === 'classifier') return yield* classifierCommand(args)
 
@@ -942,7 +963,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value || value.startsWith('-')) throw new Error('--since requires a YYYY-MM-DD date')
       flags.since = value
-    } else if (arg === '--exact' && group === 'agent' && action === 'report') flags.exact = true
+    } else if (
+      arg === '--exact' &&
+      ((group === 'agent' && action === 'report') || (group === 'budget' && action === 'set'))
+    )
+      flags.exact = true
     else if (arg === '--by' && group === 'agent' && action === 'report') {
       const value = args[++index]
 
@@ -1260,6 +1285,36 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--context-window requires a value')
       flags.contextWindow = parsePositiveIntegerFlag('--context-window', value)
+    } else if (arg === '--output' && group === 'price') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--output requires a value')
+      flags.priceOutput = parseNonNegativeNumberFlag('--output', value)
+    } else if (arg === '--cache' && group === 'price') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--cache requires a value')
+      flags.priceCache = parseNonNegativeNumberFlag('--cache', value)
+    } else if (arg === '--amount' && group === 'budget') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--amount requires a positive USD number')
+      const parsed = Number(value)
+
+      if (!Number.isFinite(parsed) || parsed <= 0)
+        throw new Error(`Invalid --amount "${value}": must be a finite number greater than 0.`)
+      flags.budgetAmount = parsed
+    } else if (arg === '--period' && group === 'budget') {
+      const value = args[++index]
+
+      if (value !== 'day' && value !== 'week' && value !== 'month')
+        throw new Error(`Invalid --period "${value ?? ''}": must be day, week, or month.`)
+      flags.budgetPeriod = value
+    } else if (arg === '--agent' && group === 'budget') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--agent requires an Agent id')
+      flags.budgetAgent = value
     } else if (group === 'classifier' && action === 'correct' && arg === '--clear') {
       flags.clear = true
     } else if (arg === '--revision' && (group === 'profile' || group === 'classifier')) {
@@ -1914,6 +1969,135 @@ function isHttpUrl(value: string) {
   return (protocol === 'http:' || protocol === 'https:') && hostname !== ''
 }
 
+function parseQuotaArgs(args: readonly string[]):
+  | {
+      readonly ok: true
+      readonly options: {
+        readonly harness?: string
+        readonly team?: string
+        readonly workspace?: string
+        readonly apiUrl?: string
+        readonly json: boolean
+      }
+    }
+  | { readonly ok: false; readonly message: string } {
+  let harness: string | undefined
+  let team: string | undefined
+  let workspace: string | undefined
+  let apiUrl: string | undefined
+  let json = false
+
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+
+    if (arg === undefined) continue
+
+    if (arg === '--json') {
+      json = true
+      continue
+    }
+
+    if (arg === '--harness' || arg === '--team' || arg === '--workspace' || arg === '--api-url') {
+      const value = args[index + 1]
+
+      if (value === undefined || value.startsWith('--')) return { ok: false, message: `${arg} requires a value.` }
+      index += 1
+
+      if (arg === '--harness') harness = value
+      else if (arg === '--team') team = value
+      else if (arg === '--workspace') workspace = value
+      else apiUrl = value
+      continue
+    }
+
+    return {
+      ok: false,
+      message: `Unknown argument "${arg}". Usage: kitman quota [--harness <h>] [--team <team>] [--json]`
+    }
+  }
+
+  return {
+    ok: true,
+    options: {
+      json,
+      ...(harness === undefined ? undefined : { harness }),
+      ...(team === undefined ? undefined : { team }),
+      ...(workspace === undefined ? undefined : { workspace }),
+      ...(apiUrl === undefined ? undefined : { apiUrl })
+    }
+  }
+}
+
+function formatQuotaRow(item: QuotaBucketView) {
+  const usage = item.usageSinceLastReset
+
+  const price =
+    usage === null
+      ? '—'
+      : usage.priceUsd === null
+        ? usage.unpricedAttempts > 0
+          ? `unknown (${usage.unpricedAttempts} unpriced)`
+          : '—'
+        : usage.unpricedAttempts > 0
+          ? `$${usage.priceUsd.toFixed(4)} (${usage.unpricedAttempts} unpriced)`
+          : `$${usage.priceUsd.toFixed(4)}`
+
+  return {
+    runner: item.runnerName,
+    account: `${item.account.label} (${item.account.identity})`,
+    harness: item.harness,
+    model: item.model ?? 'all (harness-wide)',
+    hold: item.currentHold === null ? 'none' : `${item.currentHold.reason} until ${item.currentHold.until}`,
+    lastReset: item.recentResets[0]?.reportedResetAt ?? 'none',
+    estimatedWindow:
+      item.estimatedWindow === null
+        ? '—'
+        : `${formatQuotaWindowDuration(item.estimatedWindow.lengthMs)} ${item.estimatedWindow.label}`,
+    tokens: usage === null ? '—' : String(usage.totalTokens),
+    priceUsd: price
+  }
+}
+
+function quotaCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const parsed = parseQuotaArgs(args)
+
+    if (!parsed.ok) return yield* new CliError({ message: parsed.message })
+
+    const { harness, team, workspace, apiUrl: apiUrlFlag, json } = parsed.options
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+
+    const workspaceId = yield* activeWorkspaceId({
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    })
+
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+
+    const view: QuotaView = yield* client.viewQuota(workspaceId, {
+      ...(teamId === undefined ? undefined : { teamId }),
+      ...(harness === undefined ? undefined : { harness })
+    })
+
+    if (json) return yield* printJson(view)
+
+    if (view.items.length === 0)
+      return yield* Console.log(
+        harness === undefined
+          ? 'No quota holds or reset events found.'
+          : `No quota holds or reset events found for Harness "${harness}".`
+      )
+
+    return yield* printRows(view.items.map(formatQuotaRow), false)
+  })
+}
+
 function routingCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const parsed = parseRoutingArgs(args)
@@ -2493,6 +2677,329 @@ function formatModelProfileDeleted(deleted: ModelProfileDeleted) {
 }
 
 const parseAgentEffort = (value: string): AgentEffort | undefined => AgentEfforts.find(candidate => candidate === value)
+
+function parseNonNegativeNumberFlag(flag: string, value: string): number {
+  const parsed = Number(value)
+
+  if (value.trim().length === 0 || !Number.isFinite(parsed) || parsed < 0)
+    throw new Error(`Invalid ${flag} "${value}": must be a finite non-negative USD number (0 allowed).`)
+
+  return parsed
+}
+
+function formatPriceField(
+  field:
+    | {
+        readonly usdPerMillion: number
+        readonly layer: string
+        readonly overrideRevisionId?: string
+        readonly catalogueVersion?: string
+      }
+    | undefined
+): string {
+  if (field === undefined) return 'unknown'
+  const ref = field.overrideRevisionId !== undefined ? field.overrideRevisionId : (field.catalogueVersion ?? '')
+
+  return ref.length > 0
+    ? `$${field.usdPerMillion}/1M (${field.layer}:${ref})`
+    : `$${field.usdPerMillion}/1M (${field.layer})`
+}
+
+function formatModelPriceShow(show: ModelPriceShow): string {
+  const scope =
+    show.profileName === undefined ? show.canonicalModel : `${show.canonicalModel} (profile=${show.profileName})`
+
+  const harnessPart = show.harness === undefined ? '' : ` [${show.harness}]`
+
+  return [
+    `${scope}${harnessPart} (catalogue=${show.catalogueVersion})`,
+    `  input:  ${formatPriceField(show.effective.input)}`,
+    `  output: ${formatPriceField(show.effective.output)}`,
+    `  cache:  ${formatPriceField(show.effective.cache)}`
+  ].join('\n')
+}
+
+function priceListRows(list: ModelPriceList) {
+  return list.items.map(item => ({
+    harness: item.harness,
+    model: item.model,
+    input: item.effective.input === undefined ? 'unknown' : `$${item.effective.input.usdPerMillion}`,
+    output: item.effective.output === undefined ? 'unknown' : `$${item.effective.output.usdPerMillion}`,
+    cache: item.effective.cache === undefined ? 'unknown' : `$${item.effective.cache.usdPerMillion}`,
+    contextWindow: item.contextWindow === undefined ? '' : String(item.contextWindow),
+    source: item.hasOverrides ? 'override' : 'catalogue'
+  }))
+}
+
+function priceHistoryRows(history: ModelPriceHistory) {
+  return history.items.map(item => ({
+    revision: String(item.revision),
+    id: item.id,
+    scope: item.owner.teamId === undefined ? 'workspace' : `team:${item.owner.teamId}`,
+    profile: item.profileName ?? '',
+    harness: item.harness ?? '',
+    input: item.prices.input === undefined ? 'inherit' : `$${item.prices.input}`,
+    output: item.prices.output === undefined ? 'inherit' : `$${item.prices.output}`,
+    cache: item.prices.cache === undefined ? 'inherit' : `$${item.prices.cache}`,
+    createdBy: item.createdBy,
+    createdAt: item.createdAt
+  }))
+}
+
+function formatBudgetLine(budget: Budget) {
+  const scope = budget.owner.teamId === undefined ? 'workspace' : `team:${budget.owner.teamId}`
+  const status = budget.status
+
+  const matchParts = [
+    ...(budget.match?.agent === undefined
+      ? []
+      : [`agent=${budget.match.agent}${budget.match.exact === true ? ' (exact)' : ''}`]),
+    ...(budget.match?.loop === undefined ? [] : [`loop=${budget.match.loop}`])
+  ]
+
+  const matchText = matchParts.length === 0 ? 'all attempts' : matchParts.join(' ')
+
+  if (status === undefined) {
+    return `${budget.name} (${scope}, ${budget.period}, $${budget.amountUsd.toFixed(2)}, ${matchText}, r${budget.revision})`
+  }
+
+  const completeness = status.complete ? 'complete' : `incomplete (${status.unpriced} unpriced)`
+
+  return [
+    `${budget.name} (${scope}, ${budget.period}, r${budget.revision})`,
+    `  amount:    $${budget.amountUsd.toFixed(2)}`,
+    `  spent:     $${status.spentUsd.toFixed(4)} (${(status.spentShare * 100).toFixed(1)}%)`,
+    `  remaining: $${status.remainingUsd.toFixed(4)}${status.complete ? '' : ' (upper bound)'}`,
+    `  status:    ${completeness}`,
+    `  period:    ${status.periodStart} .. ${status.periodEnd}`,
+    `  match:     ${matchText}`
+  ].join('\n')
+}
+
+function budgetListRows(list: BudgetList) {
+  return list.items.map(budget => {
+    const status = budget.status
+
+    return {
+      name: budget.name,
+      scope: budget.owner.teamId === undefined ? 'workspace' : `team:${budget.owner.teamId}`,
+      period: budget.period,
+      amount: `$${budget.amountUsd.toFixed(2)}`,
+      spent: status === undefined ? '—' : `$${status.spentUsd.toFixed(4)}`,
+      remaining: status === undefined ? '—' : `$${status.remainingUsd.toFixed(4)}`,
+      spentShare: status === undefined ? '—' : `${(status.spentShare * 100).toFixed(1)}%`,
+      complete: status === undefined ? '—' : status.complete ? 'yes' : `no (${status.unpriced} unpriced)`,
+      revision: String(budget.revision)
+    }
+  })
+}
+
+function budgetHistoryRows(history: BudgetHistory) {
+  return history.items.map(item => {
+    const matchParts = [
+      ...(item.match?.agent === undefined
+        ? []
+        : [`agent=${item.match.agent}${item.match.exact === true ? ' (exact)' : ''}`]),
+      ...(item.match?.loop === undefined ? [] : [`loop=${item.match.loop}`])
+    ]
+
+    return {
+      revision: String(item.revision),
+      action: item.action,
+      period: item.period,
+      amount: `$${item.amountUsd.toFixed(2)}`,
+      match: matchParts.length === 0 ? 'all attempts' : matchParts.join(' '),
+      createdBy: item.createdBy,
+      createdAt: item.createdAt
+    }
+  })
+}
+
+function budgetCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { apiUrl: apiUrlFlag, team, json, budgetAmount, budgetPeriod, budgetAgent, exact, loop } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+    const query = teamId === undefined ? {} : { teamId }
+
+    const usage =
+      'Usage: kitman budget <list|show <name>|set <name> --amount <usd> --period <day|week|month> [--agent <a>] [--exact] [--loop <l>]|delete <name>|history <name>> [--team <team>] [--json]'
+
+    if (command.action === 'list') {
+      const list = yield* client.listBudgets(workspaceId, query)
+
+      if (json) return yield* printJson(list)
+
+      const rows = budgetListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No budgets configured.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const name = command.args[0]
+
+    if (name === undefined) return yield* new CliError({ message: usage })
+
+    if (command.action === 'show') {
+      const budget = yield* client.showBudget(workspaceId, name, query)
+
+      if (json) return yield* printJson(budget)
+
+      return yield* Console.log(formatBudgetLine(budget))
+    }
+
+    if (command.action === 'set') {
+      if (budgetAmount === undefined || budgetPeriod === undefined) return yield* new CliError({ message: usage })
+
+      const match =
+        budgetAgent !== undefined || loop !== undefined
+          ? {
+              ...(budgetAgent === undefined ? undefined : { agent: budgetAgent }),
+              ...(budgetAgent !== undefined && exact === true ? { exact: true } : undefined),
+              ...(loop === undefined ? undefined : { loop })
+            }
+          : undefined
+
+      const saved = yield* client.setBudget(workspaceId, name, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        amountUsd: budgetAmount,
+        period: budgetPeriod,
+        ...(match === undefined ? undefined : { match })
+      })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatBudgetLine(saved))
+    }
+
+    if (command.action === 'delete') {
+      const deleted = yield* client.deleteBudget(workspaceId, name, query)
+
+      if (json) return yield* printJson(deleted)
+
+      return yield* Console.log(`Deleted budget "${deleted.name}" (revision ${deleted.revision}).`)
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.budgetHistory(workspaceId, name, query)
+
+      if (json) return yield* printJson(history)
+
+      const rows = budgetHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No revisions for budget "${name}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    return yield* new CliError({ message: usage })
+  })
+}
+
+function priceCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    const { apiUrl: apiUrlFlag, team, json, harness, profile, input, priceOutput, priceCache } = command.flags
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teamId = team === undefined ? undefined : (yield* teamNamed(client, workspaceId, team)).id
+
+    if (command.action === 'list') {
+      const list = yield* client.listModelPrices(workspaceId, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness })
+      })
+
+      if (json) return yield* printJson(list)
+
+      const rows = priceListRows(list)
+
+      if (rows.length === 0) return yield* Console.log('No model prices found.')
+
+      return yield* printRows(rows, false)
+    }
+
+    const model = command.args[0]
+
+    if (model === undefined)
+      return yield* new CliError({
+        message:
+          'Usage: kitman price <list [--harness <h>]|show <model> [--harness <h>] [--profile <p>]|set <model> [--harness <h>] [--profile <p>] [--input <usd>] [--output <usd>] [--cache <usd>]|history <model> [--harness <h>] [--profile <p>]> [--team <team>] [--json]'
+      })
+
+    if (command.action === 'show') {
+      const shown = yield* client.showModelPrice(workspaceId, model, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness }),
+        ...(profile === undefined ? undefined : { profile })
+      })
+
+      if (json) return yield* printJson(shown)
+
+      return yield* Console.log(formatModelPriceShow(shown))
+    }
+
+    if (command.action === 'set') {
+      const parsedInput = input === undefined ? undefined : parseNonNegativeNumberFlag('--input', input)
+
+      if (parsedInput === undefined && priceOutput === undefined && priceCache === undefined)
+        return yield* new CliError({
+          message:
+            'Usage: kitman price set <model> [--harness <h>] [--profile <p>] [--input <usd>] [--output <usd>] [--cache <usd>] [--team <team>] [--json]'
+        })
+
+      const saved = yield* client.overrideModelPrice(workspaceId, model, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness }),
+        ...(profile === undefined ? undefined : { profile }),
+        ...(parsedInput === undefined ? undefined : { input: parsedInput }),
+        ...(priceOutput === undefined ? undefined : { output: priceOutput }),
+        ...(priceCache === undefined ? undefined : { cache: priceCache })
+      })
+
+      if (json) return yield* printJson(saved)
+
+      return yield* Console.log(formatModelPriceShow(saved))
+    }
+
+    if (command.action === 'history') {
+      const history = yield* client.modelPriceHistory(workspaceId, model, {
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(harness === undefined ? undefined : { harness }),
+        ...(profile === undefined ? undefined : { profile })
+      })
+
+      if (json) return yield* printJson(history)
+
+      const rows = priceHistoryRows(history)
+
+      if (rows.length === 0) return yield* Console.log(`No price override revisions for "${model}".`)
+
+      return yield* printRows(rows, false)
+    }
+
+    return yield* new CliError({
+      message:
+        'Usage: kitman price <list [--harness <h>]|show <model> [--harness <h>] [--profile <p>]|set <model> [--harness <h>] [--profile <p>] [--input <usd>] [--output <usd>] [--cache <usd>]|history <model> [--harness <h>] [--profile <p>]> [--team <team>] [--json]'
+    })
+  })
+}
 
 function profileCommand(args: readonly string[]) {
   return Effect.gen(function* () {
@@ -9688,6 +10195,17 @@ const parseAgentResolveFacts = (
               })
 
             parsed[name] = num
+            break
+          }
+
+          case 'boolean': {
+            if (rawValue === 'true') parsed[name] = true
+            else if (rawValue === 'false') parsed[name] = false
+            else
+              return yield* new CliError({
+                message: `Invalid value for Fact "${name}": expected true or false, got "${rawValue}".`
+              })
+
             break
           }
 

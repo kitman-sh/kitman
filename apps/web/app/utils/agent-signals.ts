@@ -26,6 +26,7 @@ const signalMeta = {
   'tokens.input': { label: 'Input tokens', groupableByAttempt: true },
   'tokens.output': { label: 'Output tokens', groupableByAttempt: true },
   'tokens.cache': { label: 'Cache tokens', groupableByAttempt: true },
+  'price.usd': { label: 'Price (USD)', groupableByAttempt: true },
   'attempts.to_serve': { label: 'Attempts to serve', groupableByAttempt: true },
   served: { label: 'Served', groupableByAttempt: true },
   'failed.reason': { label: 'Failed reason', groupableByAttempt: true },
