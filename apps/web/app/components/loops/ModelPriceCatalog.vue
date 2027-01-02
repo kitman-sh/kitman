@@ -18,14 +18,17 @@ import {
   formatUsdPerMillion,
   isOverrideEditableInOwner,
   isSafeHttpUrl,
+  modelPriceErrorMessage,
   modelPriceLayerColor,
   modelPriceLayerLabel,
+  modelPriceOverrideLayer,
   modelPriceSourceLabel,
   modelPriceTokenClasses,
   modelPriceTokenClassLabel,
   overrideHarnessLabel,
   overrideScopeLabel,
   overrideTargetLabel,
+  resolveInheritedModelPrices,
   type ModelPriceHistoryTarget,
   type ModelPriceTarget
 } from '~/utils/model-prices'
@@ -153,6 +156,7 @@ const overriddenModelsKey = computed(() =>
 
 type OverriddenModelShowsResult = {
   readonly shows: readonly ModelPriceShow[]
+  readonly errors: readonly { readonly model: string; readonly message: string }[]
 }
 
 const overriddenModelShowsQuery = useQuery<OverriddenModelShowsResult>({
@@ -186,14 +190,25 @@ const overriddenModelShowsQuery = useQuery<OverriddenModelShowsResult>({
     )
 
     const shows: ModelPriceShow[] = []
+    const errors: { model: string; message: string }[] = []
 
-    for (const outcome of settled) {
-      if (outcome.status === 'fulfilled') shows.push(outcome.value)
-    }
+    snapshot.forEach((item, index) => {
+      const outcome = settled[index]
 
-    return { shows }
+      if (outcome?.status === 'fulfilled') shows.push(outcome.value)
+      else if (outcome?.status === 'rejected') {
+        errors.push({
+          model: item.model,
+          message: modelPriceErrorMessage(outcome.reason, `Could not load overrides for ${item.model}.`)
+        })
+      }
+    })
+
+    return { shows, errors }
   }
 })
+
+const overriddenModelErrors = computed(() => overriddenModelShowsQuery.data.value?.errors ?? [])
 
 const profileMarks = computed(() => agentMarks(profiles.value.map(profile => profile.name)))
 
@@ -217,6 +232,7 @@ const activeOverrides = computed(() => {
 const overridesLoading = computed(
   () =>
     pricesQuery.isPending.value ||
+    profilesQuery.isPending.value ||
     (overriddenItems.value.length > 0 && overriddenModelShowsQuery.isPending.value) ||
     (profiles.value.length > 0 && profilePriceShowsQuery.isPending.value)
 )
@@ -235,12 +251,9 @@ const historyInvoker = shallowRef<HTMLElement>()
 
 const savedNotice = ref('')
 
-const targetEpoch = ref(0)
-
 watch(
   () => [props.workspaceId, props.teamId],
   () => {
-    targetEpoch.value += 1
     savedNotice.value = ''
     overrideModalOpen.value = false
     overrideTarget.value = undefined
@@ -250,6 +263,15 @@ watch(
     historyInvoker.value = undefined
   }
 )
+
+const editableCatalogueOverrideOf = (item: ModelPriceListItem): ModelPriceOverride | undefined =>
+  activeOverrides.value.find(
+    override =>
+      override.profileId === undefined &&
+      override.model.toLowerCase() === item.model.toLowerCase() &&
+      (override.harness?.toLowerCase() ?? 'any') === item.harness.toLowerCase() &&
+      isOverrideEditableInOwner(override, props.teamId)
+  )
 
 const openNewOverride = (event: MouseEvent) => {
   overrideInvoker.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
@@ -264,12 +286,26 @@ const openProfileOverride = (profile: ModelProfile, event: MouseEvent) => {
 
   const show = profileShowOf(profile)
 
-  const matchingOverride = show?.overrides.find(
-    override =>
-      override.profileName === profile.name && isOverrideEditableInOwner(override, props.teamId)
-  )
+  const matchingOverride =
+    show?.overrides.find(
+      override => override.profileId === profile.id && isOverrideEditableInOwner(override, props.teamId)
+    ) ??
+    show?.overrides.find(
+      override =>
+        override.profileId === undefined &&
+        override.profileName === profile.name &&
+        isOverrideEditableInOwner(override, props.teamId)
+    )
 
-  const inherited = show?.catalogue?.prices ?? catalogueListPrices(profile.harness, profile.model)
+  const targetLayer = props.teamId ? 'team_profile' : 'workspace_profile'
+
+  const inherited = resolveInheritedModelPrices({
+    model: profile.model,
+    harness: profile.harness,
+    targetLayer,
+    overrides: show?.overrides ?? activeOverrides.value.filter(override => override.profileId === undefined),
+    cataloguePrices: show?.catalogue?.prices
+  })
 
   overrideTarget.value = {
     model: profile.model,
@@ -286,15 +322,23 @@ const openCatalogueOverride = (item: ModelPriceListItem, event: MouseEvent) => {
   overrideInvoker.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   savedNotice.value = ''
 
-  const matchingOverride = activeOverrides.value.find(
-    override =>
-      override.profileId === undefined &&
-      override.model.toLowerCase() === item.model.toLowerCase() &&
-      (override.harness?.toLowerCase() ?? 'any') === item.harness.toLowerCase() &&
-      isOverrideEditableInOwner(override, props.teamId)
+  const matchingOverride = editableCatalogueOverrideOf(item)
+  const targetLayer = props.teamId ? 'team_model' : 'workspace_model'
+
+  const matchingShow = overriddenModelShowsQuery.data.value?.shows.find(
+    show =>
+      (show.harness?.toLowerCase() ?? 'any') === item.harness.toLowerCase() &&
+      (show.canonicalModel.toLowerCase() === item.model.toLowerCase() ||
+        show.model.toLowerCase() === item.model.toLowerCase())
   )
 
-  const inherited = catalogueListPrices(item.harness, item.model)
+  const inherited = resolveInheritedModelPrices({
+    model: item.model,
+    ...(item.harness !== 'any' ? { harness: item.harness } : undefined),
+    targetLayer,
+    overrides: activeOverrides.value,
+    cataloguePrices: matchingShow?.catalogue?.prices
+  })
 
   overrideTarget.value = {
     model: item.model,
@@ -310,7 +354,38 @@ const openEditOverride = (override: ModelPriceOverride, event: MouseEvent) => {
   overrideInvoker.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   savedNotice.value = ''
 
-  const inherited = catalogueListPrices(override.harness ?? 'any', override.model)
+  const matchingProfileShow =
+    override.profileId !== undefined
+      ? [...(profilePriceShowsQuery.data.value?.shows.values() ?? [])].find(
+          show => show.profileId === override.profileId
+        )
+      : undefined
+
+  const matchingModelShow =
+    override.profileId === undefined
+      ? overriddenModelShowsQuery.data.value?.shows.find(
+          show =>
+            (show.harness?.toLowerCase() ?? 'any') === (override.harness?.toLowerCase() ?? 'any') &&
+            (show.canonicalModel.toLowerCase() === override.model.toLowerCase() ||
+              show.model.toLowerCase() === override.model.toLowerCase())
+        )
+      : undefined
+
+  const candidateOverrides =
+    override.profileId !== undefined
+      ? (matchingProfileShow?.overrides ??
+        activeOverrides.value.filter(
+          candidate => candidate.profileId === undefined || candidate.profileId === override.profileId
+        ))
+      : activeOverrides.value
+
+  const inherited = resolveInheritedModelPrices({
+    model: override.model,
+    ...(override.harness ? { harness: override.harness } : undefined),
+    targetLayer: modelPriceOverrideLayer(override),
+    overrides: candidateOverrides,
+    cataloguePrices: matchingProfileShow?.catalogue?.prices ?? matchingModelShow?.catalogue?.prices
+  })
 
   overrideTarget.value = {
     model: override.model,
@@ -502,11 +577,26 @@ const onOverrideSaved = async (result: {
         <span class="text-xs text-muted">{{ activeOverrides.length }} active</span>
       </div>
 
+      <UAlert
+        v-if="overriddenModelErrors.length > 0"
+        color="warning"
+        variant="soft"
+        icon="i-lucide-triangle-alert"
+        title="Some active overrides failed to load"
+        :description="overriddenModelErrors.map(entry => `${entry.model}: ${entry.message}`).join(' · ')"
+        role="alert"
+        :actions="[{ label: 'Retry', color: 'warning', variant: 'soft', onClick: () => overriddenModelShowsQuery.refetch() }]"
+      />
+
       <div v-if="overridesLoading" class="space-y-2" aria-label="Loading active overrides" aria-busy="true">
         <USkeleton class="h-16" />
       </div>
 
-      <div v-else-if="activeOverrides.length === 0" class="kitman-empty-ledger" role="status">
+      <div
+        v-else-if="activeOverrides.length === 0 && overriddenModelErrors.length === 0"
+        class="kitman-empty-ledger"
+        role="status"
+      >
         <div>
           <UIcon name="i-lucide-layers" />
           <strong>No active overrides</strong>
@@ -514,7 +604,7 @@ const onOverrideSaved = async (result: {
         </div>
       </div>
 
-      <div v-else class="kitman-resource-ledger">
+      <div v-else-if="activeOverrides.length > 0" class="kitman-resource-ledger">
         <article
           v-for="override in activeOverrides"
           :key="override.id"
@@ -664,7 +754,7 @@ const onOverrideSaved = async (result: {
             <UButton
               v-if="canEdit"
               icon="i-lucide-pencil"
-              :label="item.hasOverrides ? 'Edit override' : 'Override'"
+              :label="editableCatalogueOverrideOf(item) ? 'Edit override' : 'Override'"
               size="xs"
               color="neutral"
               variant="outline"

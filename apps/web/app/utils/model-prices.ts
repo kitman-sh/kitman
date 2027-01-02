@@ -7,7 +7,7 @@ import type {
   ModelPriceSourceLayer,
   ModelPriceTokenClass
 } from '@kitman/core'
-import { ModelPriceTokenClasses, resolveCatalogueModelPrice } from '@kitman/core/browser'
+import { ModelPriceTokenClasses, resolveCatalogueModelPrice, resolveEffectiveModelPrice } from '@kitman/core/browser'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { BrowserRequestError } from './browser-request'
 import { harnessLabel } from './model-routing'
@@ -165,7 +165,7 @@ export const parseUsdPerMillion = (
 
   if (trimmed.length === 0) return { valid: true, value: undefined }
 
-  if (!/^(?:\d+\.?\d*|\.\d+)$/u.test(trimmed)) {
+  if (!/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u.test(trimmed)) {
     return { valid: false, message: 'Enter a non-negative number (0 is allowed).' }
   }
 
@@ -285,6 +285,94 @@ export const sortPriceRevisionsNewestFirst = (
 
 export const catalogueListPrices = (harness: string, model: string): ModelPriceFields | undefined =>
   resolveCatalogueModelPrice(harness === 'any' ? undefined : harness, model)?.prices
+
+const overrideLayerOrder: readonly Exclude<ModelPriceSourceLayer, 'catalogue'>[] = [
+  'team_profile',
+  'team_model',
+  'workspace_profile',
+  'workspace_model'
+]
+
+export const modelPriceOverrideLayer = (
+  override: Pick<ModelPriceOverride, 'owner' | 'profileId'>
+): Exclude<ModelPriceSourceLayer, 'catalogue'> => {
+  if (override.owner.teamId !== undefined) {
+    return override.profileId !== undefined ? 'team_profile' : 'team_model'
+  }
+
+  return override.profileId !== undefined ? 'workspace_profile' : 'workspace_model'
+}
+
+export const resolveInheritedModelPrices = (input: {
+  readonly model: string
+  readonly harness?: string | undefined
+  readonly targetLayer: Exclude<ModelPriceSourceLayer, 'catalogue'>
+  readonly overrides: readonly ModelPriceOverride[]
+  readonly cataloguePrices?: ModelPriceFields | undefined
+}): ModelPriceFields | undefined => {
+  const targetIndex = overrideLayerOrder.indexOf(input.targetLayer)
+  const lowerLayers = new Set<Exclude<ModelPriceSourceLayer, 'catalogue'>>(overrideLayerOrder.slice(targetIndex + 1))
+  const isProfileTarget = input.targetLayer === 'team_profile' || input.targetLayer === 'workspace_profile'
+  const targetModel = input.model.toLowerCase()
+  const targetHarness = input.harness && input.harness.toLowerCase() !== 'any' ? input.harness.toLowerCase() : undefined
+
+  const candidates = input.overrides
+    .filter(override => {
+      if (override.model.toLowerCase() !== targetModel) return false
+
+      if (!isProfileTarget && override.profileId !== undefined) return false
+
+      if (!lowerLayers.has(modelPriceOverrideLayer(override))) return false
+
+      const overrideHarness =
+        override.harness && override.harness.toLowerCase() !== 'any' ? override.harness.toLowerCase() : undefined
+
+      if (targetHarness === undefined) return overrideHarness === undefined
+
+      return overrideHarness === undefined || overrideHarness === targetHarness
+    })
+    .toSorted((left, right) => {
+      const leftExact = (left.harness?.toLowerCase() ?? 'any') === (targetHarness ?? 'any') ? 0 : 1
+      const rightExact = (right.harness?.toLowerCase() ?? 'any') === (targetHarness ?? 'any') ? 0 : 1
+
+      return leftExact - rightExact
+    })
+    .map(override => ({
+      layer: modelPriceOverrideLayer(override),
+      revisionId: override.currentRevisionId,
+      prices: override.prices
+    }))
+
+  const resolved = resolveEffectiveModelPrice({
+    ...(targetHarness ? { harness: targetHarness } : undefined),
+    model: input.model,
+    overrides: candidates
+  })
+
+  const fallbackCatalogue = input.cataloguePrices ?? catalogueListPrices(targetHarness ?? 'any', input.model)
+
+  const pickInherited = (tokenClass: ModelPriceTokenClass): number | undefined => {
+    const field = resolved.fields[tokenClass]
+
+    if (field !== undefined && field.layer !== 'catalogue') return field.usdPerMillion
+
+    if (fallbackCatalogue?.[tokenClass] !== undefined) return fallbackCatalogue[tokenClass]
+
+    return field?.usdPerMillion
+  }
+
+  const inputValue = pickInherited('input')
+  const outputValue = pickInherited('output')
+  const cacheValue = pickInherited('cache')
+
+  const merged: ModelPriceFields = {
+    ...(inputValue !== undefined ? { input: inputValue } : undefined),
+    ...(outputValue !== undefined ? { output: outputValue } : undefined),
+    ...(cacheValue !== undefined ? { cache: cacheValue } : undefined)
+  }
+
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
 
 export const modelPriceErrorMessage = <Failure>(error: Failure, fallback: string): string => {
   if (error instanceof BrowserRequestError && error.message.trim().length > 0) return error.message

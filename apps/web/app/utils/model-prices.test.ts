@@ -10,6 +10,7 @@ import {
   modelPriceLayerLabel,
   modelPriceSourceLabel,
   parseUsdPerMillion,
+  resolveInheritedModelPrices,
   sortPriceRevisionsNewestFirst,
   toModelPriceOverridePayload,
   validateModelPriceDraft
@@ -42,13 +43,122 @@ describe('model-prices helpers', () => {
 
   test('parses non-negative USD values including zero and rejects invalid inputs', () => {
     expect(parseUsdPerMillion('')).toEqual({ valid: true, value: undefined })
+    expect(parseUsdPerMillion(null)).toEqual({ valid: true, value: undefined })
     expect(parseUsdPerMillion('0')).toEqual({ valid: true, value: 0 })
     expect(parseUsdPerMillion(0)).toEqual({ valid: true, value: 0 })
     expect(parseUsdPerMillion('3.75')).toEqual({ valid: true, value: 3.75 })
     expect(parseUsdPerMillion('.5')).toEqual({ valid: true, value: 0.5 })
+    expect(parseUsdPerMillion('1e-7')).toEqual({ valid: true, value: 1e-7 })
+    expect(parseUsdPerMillion('2.5E2')).toEqual({ valid: true, value: 250 })
+    expect(parseUsdPerMillion('.5e-2')).toEqual({ valid: true, value: 0.005 })
     expect(parseUsdPerMillion('-1').valid).toBe(false)
+    expect(parseUsdPerMillion('-1e-7').valid).toBe(false)
+    expect(parseUsdPerMillion('1e9999').valid).toBe(false)
+    expect(parseUsdPerMillion('Infinity').valid).toBe(false)
+    expect(parseUsdPerMillion('NaN').valid).toBe(false)
     expect(parseUsdPerMillion('abc').valid).toBe(false)
     expect(parseUsdPerMillion(Number.NaN).valid).toBe(false)
+  })
+
+  test('resolves inherited prices from strictly lower override layers before catalogue', () => {
+    const wsModel: ModelPriceOverride = {
+      id: 'ov-ws-model',
+      owner: { workspaceId: 'ws-1' },
+      harness: 'claude',
+      model: 'opus',
+      prices: { input: 4, cache: 0.4 },
+      revision: 1,
+      currentRevisionId: 'rev-wm',
+      createdBy: 'user-1',
+      createdAt: '2027-01-01T10:00:00.000Z',
+      updatedAt: '2027-01-01T10:00:00.000Z'
+    }
+
+    const wsProfile: ModelPriceOverride = {
+      id: 'ov-ws-prof',
+      owner: { workspaceId: 'ws-1' },
+      profileId: 'prof-1',
+      profileName: 'opus-main',
+      harness: 'claude',
+      model: 'opus',
+      prices: { input: 3.5 },
+      revision: 1,
+      currentRevisionId: 'rev-wp',
+      createdBy: 'user-1',
+      createdAt: '2027-01-01T11:00:00.000Z',
+      updatedAt: '2027-01-01T11:00:00.000Z'
+    }
+
+    const teamModel: ModelPriceOverride = {
+      id: 'ov-team-model',
+      owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+      harness: 'claude',
+      model: 'opus',
+      prices: { input: 2, output: 15 },
+      revision: 1,
+      currentRevisionId: 'rev-tm',
+      createdBy: 'user-1',
+      createdAt: '2027-01-01T12:00:00.000Z',
+      updatedAt: '2027-01-01T12:00:00.000Z'
+    }
+
+    const teamProfile: ModelPriceOverride = {
+      id: 'ov-team-prof',
+      owner: { workspaceId: 'ws-1', teamId: 'team-1' },
+      profileId: 'prof-1',
+      profileName: 'opus-main',
+      harness: 'claude',
+      model: 'opus',
+      prices: { input: 0 },
+      revision: 1,
+      currentRevisionId: 'rev-tp',
+      createdBy: 'user-1',
+      createdAt: '2027-01-01T13:00:00.000Z',
+      updatedAt: '2027-01-01T13:00:00.000Z'
+    }
+
+    const catalogue = { input: 5, output: 25, cache: 0.5 }
+    const all = [teamProfile, teamModel, wsProfile, wsModel]
+
+    expect(
+      resolveInheritedModelPrices({
+        model: 'opus',
+        harness: 'claude',
+        targetLayer: 'team_profile',
+        overrides: all,
+        cataloguePrices: catalogue
+      })
+    ).toEqual({ input: 2, output: 15, cache: 0.4 })
+
+    expect(
+      resolveInheritedModelPrices({
+        model: 'opus',
+        harness: 'claude',
+        targetLayer: 'team_model',
+        overrides: all,
+        cataloguePrices: catalogue
+      })
+    ).toEqual({ input: 4, output: 25, cache: 0.4 })
+
+    expect(
+      resolveInheritedModelPrices({
+        model: 'opus',
+        harness: 'claude',
+        targetLayer: 'workspace_profile',
+        overrides: all,
+        cataloguePrices: catalogue
+      })
+    ).toEqual({ input: 4, output: 25, cache: 0.4 })
+
+    expect(
+      resolveInheritedModelPrices({
+        model: 'opus',
+        harness: 'claude',
+        targetLayer: 'workspace_model',
+        overrides: all,
+        cataloguePrices: catalogue
+      })
+    ).toEqual({ input: 5, output: 25, cache: 0.5 })
   })
 
   test('validates drafts and builds override payloads omitting cleared fields', () => {

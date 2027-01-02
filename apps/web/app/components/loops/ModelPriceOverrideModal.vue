@@ -89,9 +89,13 @@ const resetForm = () => {
 watch(
   () => [open.value, props.workspaceId, props.teamId, props.target] as const,
   ([isOpen], previous) => {
-    const scopeChanged = previous !== undefined && (previous[1] !== props.workspaceId || previous[2] !== props.teamId)
+    const contextChanged =
+      previous !== undefined &&
+      (previous[1] !== props.workspaceId ||
+        previous[2] !== props.teamId ||
+        (isOpen && previous[3] !== props.target))
 
-    if (scopeChanged) targetEpoch.value += 1
+    if (contextChanged) targetEpoch.value += 1
 
     if (isOpen) resetForm()
   },
@@ -127,7 +131,7 @@ const clearField = (tokenClass: ModelPriceTokenClass) => {
 const hasFieldValue = (tokenClass: ModelPriceTokenClass): boolean => {
   const raw = draft[tokenClass]
 
-  return raw !== undefined && String(raw).trim().length > 0
+  return raw !== undefined && raw !== null && String(raw).trim().length > 0
 }
 
 const onProfileInput = () => {
@@ -247,7 +251,7 @@ const onSubmit = async () => {
             autocomplete="off"
             class="w-full"
           />
-          <template #error="{ error }"><span v-if="error" role="alert">{{ error }}</span></template>
+          <template v-if="fieldErrors.model" #error="{ error }"><span role="alert">{{ error }}</span></template>
         </UFormField>
 
         <div class="grid gap-4 sm:grid-cols-2">
@@ -266,7 +270,7 @@ const onSubmit = async () => {
               autocomplete="off"
               class="w-full"
             />
-            <template #error="{ error }"><span v-if="error" role="alert">{{ error }}</span></template>
+            <template v-if="fieldErrors.harness" #error="{ error }"><span role="alert">{{ error }}</span></template>
           </UFormField>
 
           <UFormField
@@ -289,7 +293,7 @@ const onSubmit = async () => {
             <datalist id="model-price-profile-options">
               <option v-for="item in profiles ?? []" :key="item.id" :value="item.name" />
             </datalist>
-            <template #error="{ error }"><span v-if="error" role="alert">{{ error }}</span></template>
+            <template v-if="fieldErrors.profile" #error="{ error }"><span role="alert">{{ error }}</span></template>
           </UFormField>
         </div>
 
@@ -325,7 +329,7 @@ const onSubmit = async () => {
                 @click="clearField(tokenClass)"
               />
             </div>
-            <template #error="{ error }"><span v-if="error" role="alert">{{ error }}</span></template>
+            <template v-if="fieldErrors[tokenClass]" #error="{ error }"><span role="alert">{{ error }}</span></template>
           </UFormField>
         </div>
       </form>

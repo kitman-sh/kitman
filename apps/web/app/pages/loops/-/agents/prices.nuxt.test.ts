@@ -151,13 +151,16 @@ const mountPrices = async (options: {
   readonly profiles?: ModelProfile[]
   readonly priceList?: ModelPriceList
   readonly initialRevisions?: ModelPriceOverrideRevision[]
+  readonly initialOverrides?: ModelPriceOverride[]
   readonly profileShow?: ModelPriceShow
+  readonly failModelShow?: boolean
+  readonly putError?: { readonly status: number; readonly message: string }
 }) => {
   authRole.value = options.role ?? 'admin'
   const teams = [team('team-1', 'KIT', 'Kitman')]
   const profiles = options.profiles ?? [profileOpus]
   const revisions: ModelPriceOverrideRevision[] = [...(options.initialRevisions ?? [])]
-  const activeOverrides: ModelPriceOverride[] = [existingWorkspaceModelOverride]
+  const activeOverrides: ModelPriceOverride[] = [...(options.initialOverrides ?? [existingWorkspaceModelOverride])]
 
   let currentProfileShow: ModelPriceShow = options.profileShow ?? {
     workspaceId: 'ws-1',
@@ -242,6 +245,10 @@ const mountPrices = async (options: {
 
       if (url.searchParams.get('profile') === 'opus-main') return Response.json(currentProfileShow)
 
+      if (options.failModelShow) {
+        return Response.json({ message: 'Price lookup unavailable' }, { status: 500 })
+      }
+
       return Response.json({
         workspaceId: 'ws-1',
         ...(teamId ? { teamId } : undefined),
@@ -258,6 +265,10 @@ const mountPrices = async (options: {
     }
 
     if (url.pathname.match(/^\/v1\/workspaces\/ws-1\/prices\/[^/]+$/) && method === 'PUT') {
+      if (options.putError) {
+        return Response.json({ message: options.putError.message }, { status: options.putError.status })
+      }
+
       const decoded = Schema.decodeUnknownSync(ModelPriceOverrideInput)(body)
       const model = decodeURIComponent(url.pathname.split('/')[5] ?? '')
       const revNum = revisions.length + 1
@@ -459,5 +470,98 @@ describe('the Agents Prices tab', () => {
     )
 
     expect(putCall?.body).toMatchObject({ teamId: 'team-1', input: 2.25 })
+  })
+
+  test('Team view with a Workspace-only override labels catalogue button Override and inherits from Workspace price', async () => {
+    const { wrapper } = await mountPrices({
+      route: '/loops/-/agents?tab=prices&team=KIT',
+      role: 'member'
+    })
+
+    const catalogueRow = wrapper.get('article[data-price-catalogue="claude/opus"]')
+    const buttons = catalogueRow.findAll('button').map(button => button.text())
+
+    expect(buttons.some(text => text.includes('Edit override'))).toBe(false)
+    expect(buttons.some(text => text.includes('Override'))).toBe(true)
+
+    await findButton(catalogueRow, 'Override').trigger('click')
+    await settle()
+
+    const dialog = openDialog()
+
+    expect(dialog.text()).toContain('Leave empty to inherit ($4.00 / 1M).')
+    expect(dialog.text()).toContain('Leave empty to inherit ($25.00 / 1M).')
+    expect(dialog.text()).toContain('Leave empty to inherit ($0.50 / 1M).')
+    expect(dialog.text()).not.toContain('Leave empty to inherit ($5.00 / 1M).')
+  })
+
+  test('clearing one existing override field while keeping another omits the cleared field in PUT', async () => {
+    const wsOverrideWithTwoFields: ModelPriceOverride = {
+      ...existingWorkspaceModelOverride,
+      prices: { input: 4.0, cache: 0.4 }
+    }
+
+    const { wrapper, requests } = await mountPrices({
+      route: '/loops/-/agents?tab=prices',
+      role: 'admin',
+      initialOverrides: [wsOverrideWithTwoFields]
+    })
+
+    const catalogueRow = wrapper.get('article[data-price-catalogue="claude/opus"]')
+
+    await findButton(catalogueRow, 'Edit override').trigger('click')
+    await settle()
+
+    const dialog = openDialog()
+
+    await dialog.get('button[aria-label="Clear Input override"]').trigger('click')
+    await dialog.get('form#model-price-override-form').trigger('submit')
+    await settle()
+
+    const putCall = requests.find(req => req.method === 'PUT' && req.url.pathname === '/v1/workspaces/ws-1/prices/opus')
+
+    expect(putCall).toBeDefined()
+    expect(putCall?.body).toEqual({
+      harness: 'claude',
+      cache: 0.4
+    })
+  })
+
+  test('shows an error alert instead of empty state when overridden model showModelPrice fails', async () => {
+    const { wrapper } = await mountPrices({
+      route: '/loops/-/agents?tab=prices',
+      role: 'admin',
+      profiles: [],
+      failModelShow: true
+    })
+
+    const overridesSection = wrapper.get('section[aria-label="Active price overrides"]')
+
+    expect(overridesSection.text()).toContain('Some active overrides failed to load')
+    expect(overridesSection.text()).toContain('opus')
+    expect(overridesSection.text()).toContain('Kitman is having trouble right now')
+    expect(overridesSection.text()).not.toContain('No active overrides')
+  })
+
+  test('shows an error alert in the modal when saving an override returns 403', async () => {
+    const { wrapper } = await mountPrices({
+      route: '/loops/-/agents?tab=prices',
+      role: 'admin',
+      putError: { status: 403, message: 'Workspace admin required' }
+    })
+
+    const profileRow = wrapper.get('article[data-price-profile="opus-main"]')
+
+    await findButton(profileRow, 'Override').trigger('click')
+    await settle()
+
+    const dialog = openDialog()
+
+    await dialog.get('#model-price-input').setValue('3.25')
+    await dialog.get('form#model-price-override-form').trigger('submit')
+    await settle()
+
+    expect(dialog.get('[role="alert"]').text()).toContain('Price override could not be saved')
+    expect(dialog.text()).toContain('Workspace admin required')
   })
 })
