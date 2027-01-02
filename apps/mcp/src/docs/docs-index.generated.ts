@@ -342,7 +342,7 @@ const sections = [
 "kitman experiment show <aa-id>",
 "```",
 "",
-"Wait until the A/A Experiment reaches `concluded`. The text output shows `aaFloor`, `aaErrorRate=0.05`, and `perInterval=0.0125` (`0.05 / (4 * 1)`), with no `proposal:` line. Run `kitman experiment show <aa-id> --json` (or open `/loops/-/agents/experiments/<aa-id>`) to confirm `proposalOutcome` is `aa_experiment`.",
+"Wait until the A/A Experiment reaches `concluded`. The text output shows `aaFloor`, `aaErrorRate=0.05`, and `perInterval=0.0125` (`0.05 / (4 * 1)`), with no `proposal:` line. Run `kitman experiment show <aa-id> --json` to confirm `proposalOutcome` is `aa_experiment`.",
 ]},
 { section: {"title":"Compare › Step 3: Why you can't skip the A/A","path":"choose-and-measure-models/compare#step-3-why-you-cant-skip-the-aa","level":3,"link":"https://kitman.sh/docs/choose-and-measure-models/compare#step-3-why-you-cant-skip-the-aa"}, text: [
 "### Step 3: Why you can't skip the A/A",
@@ -393,7 +393,7 @@ const sections = [
 "- Each measure's verdict, interval, cluster count `n`, and `excluded` counts (`incomplete`, `arm_unavailable`, `skipped`, `missing`, where `skipped` is the total). Remember: `tokens.input` reports token usage, not dollar price.",
 "- The `proposal:` line, which text output prints only for `several_arms_qualify` (with the qualifying arms) or when a `proposalId` exists.",
 "",
-"The text output doesn't include per-arm replay progress, per-reason skip counts, or `proposalOutcome`. Run `kitman experiment show <ab-id> --json` (or open `/loops/-/agents/experiments/<ab-id>`) to inspect `replay.arms`, per-reason `replay.skips` (`no_record`, `no_output`, `no_launch`, `no_pinned_head`, `kit_version_gone`, `not_readable`, `repo_gone`, `commit_gone`), and `proposalOutcome`.",
+"The text output doesn't include per-arm replay progress, per-reason skip counts, or `proposalOutcome`. Run `kitman experiment show <ab-id> --json` to inspect `replay.arms`, per-reason `replay.skips` (`no_record`, `no_output`, `no_launch`, `no_pinned_head`, `kit_version_gone`, `not_readable`, `repo_gone`, `commit_gone`), and `proposalOutcome`. You can also open `/loops/-/agents/experiments/<ab-id>` to view `replay.arms`, per-reason `replay.skips`, and any opened Proposal link.",
 ]},
 { section: {"title":"Compare › Step 5: Inspect Signals beside verdicts","path":"choose-and-measure-models/compare#step-5-inspect-signals-beside-verdicts","level":3,"link":"https://kitman.sh/docs/choose-and-measure-models/compare#step-5-inspect-signals-beside-verdicts"}, text: [
 "### Step 5: Inspect Signals beside verdicts",
