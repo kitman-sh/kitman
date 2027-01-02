@@ -2027,6 +2027,44 @@ export const runnerHarnessHolds = pgTable(
 )
 
 /**
+ * Append-only record of quota resets reported by a Harness itself (never the 30-minute stand-in or other hold reasons).
+ * `model` is NULL for a Harness-wide hold (its own bucket). Repeats of the same reset collapse via NULLS NOT DISTINCT.
+ */
+export const harnessResetEvents = pgTable(
+  'harness_reset_events',
+  {
+    id: text('id').primaryKey(),
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    harness: text('harness').notNull(),
+    /** Null for a Harness-wide hold (no model). */
+    model: text('model'),
+    reason: text('reason').$type<HarnessHoldReason>().notNull(),
+    reportedResetAt: timestamp('reported_reset_at', { withTimezone: true }).notNull(),
+    reportedAt: timestamp('reported_at', { withTimezone: true }).notNull(),
+    attemptId: text('attempt_id').notNull()
+  },
+  table => [
+    unique('harness_reset_events_dedup_unique')
+      .on(table.runnerId, table.harness, table.model, table.reportedResetAt)
+      .nullsNotDistinct(),
+    index('harness_reset_events_workspace_runner_idx').on(
+      table.workspaceId,
+      table.runnerId,
+      table.harness,
+      table.model,
+      table.reportedResetAt
+    ),
+    check('harness_reset_events_model_nonempty_check', sql`${table.model} IS NULL OR length(trim(${table.model})) > 0`),
+    foreignKey({
+      name: 'harness_reset_events_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+/**
  * The latest rate-limit usage reading a Runner observed for a (harness, model, way_in).
  * Keeps only shares, window durations, and reset/read timestamps — never anything of a login.
  */

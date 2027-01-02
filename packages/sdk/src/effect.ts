@@ -115,6 +115,8 @@ import type {
   RunnerSummary,
   RunnerModelsList,
   RunnerModelsQuery,
+  QuotaView,
+  QuotaViewQuery,
   ModelProfile,
   ModelProfileCreate,
   ModelProfileDeleted,
@@ -4683,6 +4685,19 @@ export class KitmanEffectClient {
     const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
 
     return this.request('listRunnerModels', `/workspaces/${segment(workspaceId)}/runners/models${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  viewQuota(workspaceId: string, options: QuotaViewQuery = {}): Effect.Effect<QuotaView, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('viewQuota', `/workspaces/${segment(workspaceId)}/quota${query}`, {
       headers: this.headers()
     })
   }

@@ -183,6 +183,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/program-loops/{}": {"operation":"loops.show","readOnly":false},
   "GET /v1/workspaces/{}/program-loops/{}/input-defaults": {"operation":"loops.inputDefaults.get","readOnly":true},
   "GET /v1/workspaces/{}/proposals": {"operation":"proposals.listWorkspace","readOnly":true},
+  "GET /v1/workspaces/{}/quota": {"operation":"quota.view","readOnly":true},
   "GET /v1/workspaces/{}/registry-connections": {"operation":"registryConnections.list","readOnly":true},
   "GET /v1/workspaces/{}/release-statuses": {"operation":"releases.statuses","readOnly":true},
   "GET /v1/workspaces/{}/release-trigger": {"operation":"workspaces.releaseTrigger.get","readOnly":true},

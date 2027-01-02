@@ -250927,6 +250927,307 @@ null
 ],
 "additionalProperties": false
 },
+"viewQuota.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"viewQuota.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"teamId": {
+"type": "string"
+},
+"accountGrouping": {
+"type": "string",
+"enum": [
+"per Runner"
+]
+},
+"accountIdentity": {
+"type": "string",
+"enum": [
+"unavailable"
+]
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string"
+},
+"runnerName": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": [
+"string",
+"null"
+]
+},
+"account": {
+"type": "object",
+"properties": {
+"label": {
+"type": "string",
+"enum": [
+"per Runner"
+]
+},
+"identity": {
+"type": "string",
+"enum": [
+"unavailable"
+]
+}
+},
+"required": [
+"label",
+"identity"
+],
+"additionalProperties": false
+},
+"currentHold": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"harness": {
+"type": "string"
+},
+"model": {
+"type": [
+"string",
+"null"
+]
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"reason": {
+"type": "string",
+"enum": [
+"out_of_quota",
+"rate_limited",
+"login_refused",
+"failed_to_start"
+]
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"quotaResetsAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"harness",
+"model",
+"reason",
+"until"
+],
+"additionalProperties": false
+},
+"recentResets": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"runnerId": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": [
+"string",
+"null"
+]
+},
+"reason": {
+"type": "string",
+"enum": [
+"out_of_quota",
+"rate_limited",
+"login_refused",
+"failed_to_start"
+]
+},
+"reportedResetAt": {
+"type": "string",
+"format": "date-time"
+},
+"reportedAt": {
+"type": "string",
+"format": "date-time"
+},
+"attemptId": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"runnerId",
+"harness",
+"model",
+"reason",
+"reportedResetAt",
+"reportedAt",
+"attemptId"
+],
+"additionalProperties": false
+}
+},
+"estimatedWindow": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"lengthMs": {
+"type": "number",
+"minimum": 0
+},
+"label": {
+"type": "string",
+"enum": [
+"estimated"
+]
+},
+"gapCount": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"lengthMs",
+"label",
+"gapCount"
+],
+"additionalProperties": false
+},
+"usageSinceLastReset": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"inputTokens": {
+"type": "number",
+"minimum": 0
+},
+"outputTokens": {
+"type": "number",
+"minimum": 0
+},
+"cachedTokens": {
+"type": "number",
+"minimum": 0
+},
+"totalTokens": {
+"type": "number",
+"minimum": 0
+},
+"priceUsd": {
+"type": [
+"number",
+"null"
+],
+"minimum": 0
+},
+"pricedAttempts": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"unpricedAttempts": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"attemptCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"inputTokens",
+"outputTokens",
+"cachedTokens",
+"totalTokens",
+"priceUsd",
+"pricedAttempts",
+"unpricedAttempts",
+"attemptCount"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runnerId",
+"runnerName",
+"harness",
+"model",
+"account",
+"currentHold",
+"recentResets",
+"estimatedWindow",
+"usageSinceLastReset"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"accountGrouping",
+"accountIdentity",
+"items"
+],
+"additionalProperties": false
+},
 "waitRun.input": {
 "type": "object",
 "additionalProperties": false,

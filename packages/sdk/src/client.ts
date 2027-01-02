@@ -191,6 +191,8 @@ import type {
   RunnerSummary,
   RunnerModelsList,
   RunnerModelsQuery,
+  QuotaView,
+  QuotaViewQuery,
   ModelProfile,
   ModelProfileCreate,
   ModelProfileDeleted,
@@ -2049,6 +2051,10 @@ export class KitmanClient {
 
   listRunnerModels(workspaceId: string, options: RunnerModelsQuery = {}): Promise<RunnerModelsList> {
     return this.run(this.effectClient.listRunnerModels(workspaceId, options))
+  }
+
+  viewQuota(workspaceId: string, options: QuotaViewQuery = {}): Promise<QuotaView> {
+    return this.run(this.effectClient.viewQuota(workspaceId, options))
   }
 
   listModelProfiles(workspaceId: string, options: ModelProfileQuery = {}): Promise<ModelProfileList> {
