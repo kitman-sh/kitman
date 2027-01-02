@@ -1580,6 +1580,68 @@ describe('KitmanClient', () => {
       }
     })
   )
+
+  it.effect('sends application/json content-type on createExperiment and updateExperiment', () =>
+    Effect.gen(function* () {
+      const requests: RecordedRequest[] = []
+
+      const fetchImpl = testFetch(request =>
+        Effect.map(recordRequest(request), recorded => {
+          requests.push(recorded)
+
+          return Response.json({ id: 'exp-1' })
+        })
+      )
+
+      const client = new KitmanClient({
+        baseUrl: 'https://api.kitman.test',
+        fetch: fetchImpl,
+        headers: { authorization: 'Bearer token' }
+      })
+
+      const createInput = {
+        name: 'Reviewer canary',
+        match: {},
+        arms: [
+          { name: 'control', set: {} },
+          { name: 'challenger', set: {} }
+        ],
+        baseline: 'control',
+        design: 'canary' as const,
+        steps: [5, 25, 100],
+        guardrails: [{ signal: 'served' as const, margin: 0.05 }],
+        unit: 'step' as const,
+        measure: { signals: ['latency.ms' as const] },
+        errorRate: 0.05,
+        stop: 'auto' as const
+      }
+
+      const updateInput = { name: 'Reviewer canary updated' }
+
+      yield* Effect.promise(() => client.createExperiment('workspace-1', createInput))
+      yield* Effect.promise(() => client.updateExperiment('workspace-1', 'exp-1', updateInput))
+
+      expect(requests).toHaveLength(2)
+
+      const [createRequest, updateRequest] = requests
+
+      if (createRequest === undefined || updateRequest === undefined) {
+        throw new Error('createExperiment and updateExperiment did not both make requests')
+      }
+
+      expect(createRequest.method).toBe('POST')
+      expect(createRequest.url).toBe('https://api.kitman.test/v1/workspaces/workspace-1/experiments')
+      expect(createRequest.headers.get('authorization')).toBe('Bearer token')
+      expect(createRequest.headers.get('content-type')).toBe('application/json')
+      expect(yield* jsonBody(createRequest.body)).toEqual(createInput)
+
+      expect(updateRequest.method).toBe('PATCH')
+      expect(updateRequest.url).toBe('https://api.kitman.test/v1/workspaces/workspace-1/experiments/exp-1')
+      expect(updateRequest.headers.get('authorization')).toBe('Bearer token')
+      expect(updateRequest.headers.get('content-type')).toBe('application/json')
+      expect(yield* jsonBody(updateRequest.body)).toEqual(updateInput)
+    })
+  )
 })
 
 function repoBindingResponse(overrides: Partial<RepoBinding> = {}): RepoBinding {

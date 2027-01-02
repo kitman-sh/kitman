@@ -4888,7 +4888,7 @@ export class KitmanEffectClient {
   createExperiment(workspaceId: string, input: ExperimentCreate): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('createExperiment', `/workspaces/${segment(workspaceId)}/experiments`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4900,7 +4900,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Experiment, KitmanClientError> {
     return this.request('updateExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }

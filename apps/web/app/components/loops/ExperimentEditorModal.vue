@@ -221,11 +221,17 @@ const guardrailMarginInput = (row: ExperimentGuardrailDraft, value: string | num
     const nextRowErrors = { ...fieldErrors.value.guardrailErrors }
 
     delete nextRowErrors[row.key]
-    fieldErrors.value = {
-      ...fieldErrors.value,
-      guardrailErrors: Object.keys(nextRowErrors).length > 0 ? nextRowErrors : undefined,
-      guardrails: Object.keys(nextRowErrors).length > 0 ? fieldErrors.value.guardrails : undefined
+
+    const nextFieldErrors: ExperimentFieldErrors = { ...fieldErrors.value }
+
+    if (Object.keys(nextRowErrors).length > 0) {
+      nextFieldErrors.guardrailErrors = nextRowErrors
+    } else {
+      delete nextFieldErrors.guardrailErrors
+      delete nextFieldErrors.guardrails
     }
+
+    fieldErrors.value = nextFieldErrors
   }
 }
 

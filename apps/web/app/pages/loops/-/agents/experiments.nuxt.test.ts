@@ -3,6 +3,7 @@ import {
   ClassifierCreate,
   Experiment,
   ExperimentCreate,
+  ExperimentUpdate,
   type Classifier,
   type ExperimentHistory,
   type ExperimentShow,
@@ -101,6 +102,8 @@ const decodeExperiment = Schema.decodeUnknownSync(Experiment)
 
 const decodeExperimentCreate = Schema.decodeUnknownSync(ExperimentCreate)
 
+const decodeExperimentUpdate = Schema.decodeUnknownSync(ExperimentUpdate)
+
 const decodeClassifierCreate = Schema.decodeUnknownSync(ClassifierCreate)
 
 type RecordedRequest = {
@@ -180,8 +183,9 @@ describe('Experiments tab, detail page, and Classifier agreementErrorRate (KIT-8
       const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
       const method = (init?.method ?? 'GET').toUpperCase()
       const body = parseBody(init)
+      const headers = new Headers(init?.headers)
 
-      requests.push({ method, url, body })
+      requests.push({ method, url, body, headers })
 
       if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'GET') {
         return Response.json({ workspaceId: 'ws-1', items })
@@ -333,6 +337,7 @@ describe('Experiments tab, detail page, and Classifier agreementErrorRate (KIT-8
       req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments'
     )
 
+    expect(createReq?.headers?.get('content-type')).toBe('application/json')
     expect(createReq?.body).toEqual({
       name: 'Reviewer replay',
       match: { agent: 'reviewer', role: 'reviewer' },
@@ -1074,8 +1079,9 @@ describe('Split and canary Experiments (KIT-851)', () => {
       const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
       const method = (init?.method ?? 'GET').toUpperCase()
       const body = parseBody(init)
+      const headers = new Headers(init?.headers)
 
-      requests.push({ method, url, body })
+      requests.push({ method, url, body, headers })
 
       if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'GET') {
         return Response.json({ workspaceId: 'ws-1', items })
@@ -1084,26 +1090,44 @@ describe('Split and canary Experiments (KIT-851)', () => {
       if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'POST') {
         const parsed = decodeExperimentCreate(body)
 
+        const { sample: _sample, ...base } = makeExperiment({
+          id: 'exp-canary-1',
+          name: parsed.name,
+          match: parsed.match,
+          baseline: parsed.baseline,
+          design: parsed.design,
+          unit: parsed.unit,
+          measure: parsed.measure,
+          errorRate: parsed.errorRate ?? 0.05,
+          ...(parsed.steps === undefined ? undefined : { steps: parsed.steps }),
+          ...(parsed.guardrails === undefined ? undefined : { guardrails: parsed.guardrails })
+        })
+
         const created = decodeExperiment({
-          ...makeExperiment({
-            id: 'exp-canary-1',
-            name: parsed.name,
-            match: parsed.match,
-            baseline: parsed.baseline,
-            design: parsed.design,
-            sample: undefined,
-            unit: parsed.unit,
-            measure: parsed.measure,
-            errorRate: parsed.errorRate ?? 0.05,
-            ...(parsed.steps === undefined ? undefined : { steps: parsed.steps }),
-            ...(parsed.guardrails === undefined ? undefined : { guardrails: parsed.guardrails })
-          }),
+          ...base,
           arms: parsed.arms
         })
 
         items = [created]
 
         return Response.json(created, { status: 201 })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-1' && method === 'PATCH') {
+        const parsed = decodeExperimentUpdate(body)
+        const existing = items[0]
+
+        if (!existing) return Response.json({ error: { code: 'not_found', message: 'Not found' } }, { status: 404 })
+
+        const updated = decodeExperiment({
+          ...existing,
+          name: parsed.name ?? existing.name,
+          revision: existing.revision + 1
+        })
+
+        items = [updated]
+
+        return Response.json(updated)
       }
 
       if (url.pathname === '/v1/workspaces/ws-1/model-profiles') {
@@ -1183,6 +1207,7 @@ describe('Split and canary Experiments (KIT-851)', () => {
       req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments'
     )
 
+    expect(createReq?.headers?.get('content-type')).toBe('application/json')
     expect(createReq?.body).toEqual({
       name: 'Reviewer canary',
       match: {},
@@ -1199,6 +1224,28 @@ describe('Split and canary Experiments (KIT-851)', () => {
       errorRate: 0.05,
       stop: 'auto'
     })
+
+    // Editing the created draft canary sends PATCH with application/json content-type
+    const row = wrapper.get('article[data-experiment-id="exp-canary-1"]')
+
+    await row
+      .findAll('button')
+      .find(button => button.text().includes('Edit'))
+      ?.trigger('click')
+    await settle()
+
+    const editBody = bodyWrapper()
+
+    await editBody.get('input[aria-label="Experiment name"]').setValue('Reviewer canary v2')
+    await editBody.get('#experiment-editor-form').trigger('submit')
+    await settle()
+
+    const updateReq = requests.find(
+      req => req.method === 'PATCH' && req.url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-1'
+    )
+
+    expect(updateReq?.headers?.get('content-type')).toBe('application/json')
+    expect(updateReq?.body).toMatchObject({ name: 'Reviewer canary v2' })
   })
 
   test('AC2: detail page shows current canary step and shares, Advance calls experiments.advance with JSON content-type and teamId, disables while acting, and disables at last step or when vetoed', async () => {
