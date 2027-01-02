@@ -8,14 +8,21 @@ import {
   draftFromExperiment,
   emptyExperimentArmDraft,
   emptyExperimentDraft,
+  emptyExperimentGuardrailDraft,
   experimentDraftPerIntervalErrorRate,
+  experimentDraftShareTotal,
+  experimentGuardrailSignalOptions,
   formatErrorRateDisplay,
   formatExcludedCounts,
   formatExperimentArmSetFacts,
+  formatExperimentTrafficSummary,
+  formatExperimentVetoSummary,
   formatMeasureLabel,
   formatPerIntervalDisplay,
   formatVerdictInterval,
+  isCanaryAtLastStep,
   isExperimentAARequiredError,
+  parseCanaryStepsInput,
   toExperimentCreatePayload,
   toExperimentUpdatePayload,
   validateExperimentDraft
@@ -181,5 +188,131 @@ describe('experiment web helpers (KIT-844)', () => {
       { label: 'Neighbour examples', value: 'on' }
     ])
     expect(formatExperimentArmSetFacts({ mode: 'hybrid' })).toEqual([{ label: 'Similar mode', value: 'hybrid' }])
+  })
+
+  test('offers only allowed guardrail Signals (no failed.reason, finding.fate, or price.usd)', () => {
+    const signals = experimentGuardrailSignalOptions.map(option => option.value)
+
+    expect(signals).toContain('served')
+    expect(signals).toContain('latency.ms')
+    expect(signals).toContain('attempts.to_serve')
+    expect(signals).toContain('holds.hit')
+    expect(signals).toContain('tokens.input')
+    expect(signals).toContain('tokens.output')
+    expect(signals).toContain('tokens.cache')
+    expect(signals).not.toContain('failed.reason')
+    expect(signals).not.toContain('finding.fate')
+    expect(signals).not.toContain('price.usd')
+  })
+
+  test('validates split shares, canary steps, required guardrail margins, and rejects measure.quality', () => {
+    // Split shares must be integers >= 1 summing to 100
+    const split = emptyExperimentDraft()
+    const [splitArm0, splitArm1] = split.arms
+
+    if (!splitArm0 || !splitArm1) throw new Error('expected two default arms')
+
+    split.name = 'Split test'
+    split.design = 'split'
+    splitArm0.share = '70'
+    splitArm1.share = '20'
+    split.guardrails = [emptyExperimentGuardrailDraft('served', '0.05')]
+    expect(experimentDraftShareTotal(split)).toBe(90)
+    expect(validateExperimentDraft(split).shares).toContain('sum to 100')
+
+    splitArm1.share = '30'
+    expect(experimentDraftShareTotal(split)).toBe(100)
+    expect(validateExperimentDraft(split)).toEqual({})
+
+    const splitPayload = toExperimentCreatePayload(split)
+
+    expect(() => decodeExperimentCreate(splitPayload)).not.toThrow()
+    expect(splitPayload.shares).toEqual({ control: 70, challenger: 30 })
+    expect(splitPayload.guardrails).toEqual([{ signal: 'served', margin: 0.05 }])
+
+    // Reject measure.quality on split/canary
+    split.quality = 'finding_fates'
+    expect(validateExperimentDraft(split).measure).toContain('finding_fates')
+
+    // Canary steps and required margin
+    const canary = emptyExperimentDraft()
+    const guardrail = emptyExperimentGuardrailDraft('served', '')
+
+    canary.name = 'Canary test'
+    canary.design = 'canary'
+    canary.stepsText = '5, 25, 100'
+    canary.guardrails = [guardrail]
+    expect(validateExperimentDraft(canary).guardrails).toBeDefined()
+    expect(validateExperimentDraft(canary).guardrailErrors?.[guardrail.key]).toContain('requires a margin')
+
+    // Boolean margin must be in [0, 1); numeric margin must be in [0, 0.5)
+    guardrail.margin = '1'
+    expect(validateExperimentDraft(canary).guardrailErrors?.[guardrail.key]).toContain('[0, 1)')
+
+    guardrail.signal = 'latency.ms'
+    guardrail.margin = '0.5'
+    expect(validateExperimentDraft(canary).guardrailErrors?.[guardrail.key]).toContain('[0, 0.5)')
+
+    guardrail.margin = '0.1'
+    canary.stepsText = '25, 10'
+    expect(validateExperimentDraft(canary).steps).toContain('strictly increasing')
+
+    canary.stepsText = '5, 25, 100'
+    expect(parseCanaryStepsInput('5, 25, 100')).toEqual({ steps: [5, 25, 100] })
+    expect(validateExperimentDraft(canary)).toEqual({})
+
+    // Canary requires exactly 2 arms
+    canary.arms.push(emptyExperimentArmDraft('challenger-2'))
+    expect(validateExperimentDraft(canary).steps).toContain('exactly 2 arms')
+    canary.arms.pop()
+
+    const canaryPayload = toExperimentCreatePayload(canary)
+
+    expect(() => decodeExperimentCreate(canaryPayload)).not.toThrow()
+    expect(canaryPayload.steps).toEqual([5, 25, 100])
+    expect(canaryPayload.guardrails).toEqual([{ signal: 'latency.ms', margin: 0.1 }])
+
+    // Switching away from canary clears steps and guardrails on update
+    canary.design = 'paired'
+    expect(toExperimentUpdatePayload(canary).steps).toBeNull()
+    expect(toExperimentUpdatePayload(canary).guardrails).toBeNull()
+    expect(toExperimentUpdatePayload(canary).shares).toBeNull()
+  })
+
+  test('round-trips split/canary drafts and formats traffic and veto summaries', () => {
+    const veto = {
+      signal: 'served',
+      margin: 0.05,
+      challenger: 'challenger',
+      baseline: 'control',
+      interval: { low: -0.25, high: -0.08 },
+      nPairs: 14,
+      errorRate: 0.05,
+      stepIndex: 1,
+      vetoedAt: '2026-12-21T10:00:00.000Z'
+    }
+
+    const canaryExp: Experiment = {
+      ...baseExperiment,
+      design: 'canary',
+      sample: undefined,
+      steps: [5, 25, 100],
+      currentStepIndex: 1,
+      guardrails: [{ signal: 'served', margin: 0.05 }],
+      measure: { signals: ['latency.ms'] },
+      veto
+    }
+
+    const draft = draftFromExperiment(canaryExp)
+
+    expect(draft.stepsText).toBe('5, 25, 100')
+    expect(draft.guardrails.map(row => ({ signal: row.signal, margin: row.margin }))).toEqual([
+      { signal: 'served', margin: '0.05' }
+    ])
+    expect(isCanaryAtLastStep(canaryExp)).toBe(false)
+    expect(isCanaryAtLastStep({ ...canaryExp, currentStepIndex: 2 })).toBe(true)
+    expect(formatExperimentTrafficSummary(canaryExp)).toBe('Step 2/3 (25%) · control 75% / challenger 25%')
+    expect(formatExperimentVetoSummary(veto)).toContain('served (margin 0.05)')
+    expect(formatExperimentVetoSummary(veto)).toContain('[-0.2500, -0.0800]')
   })
 })

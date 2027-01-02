@@ -17,24 +17,30 @@ import {
   draftHasNonRuleArms,
   emptyExperimentArmDraft,
   emptyExperimentDraft,
+  emptyExperimentGuardrailDraft,
   experimentDesignOptions,
   experimentDraftChallengerCount,
   experimentDraftMeasureCount,
   experimentDraftPerIntervalErrorRate,
+  experimentDraftShareTotal,
   experimentErrorMessage,
+  experimentGuardrailSignalOptions,
   experimentQualityMeasureOptions,
   experimentSignalOptions,
   experimentUnitOptions,
   formatErrorRateDisplay,
   formatPerIntervalDisplay,
+  guardrailMarginRangeLabel,
   isExperimentAARequiredError,
+  isTrafficSplitDesign,
   parseExperimentErrorRate,
   toExperimentCreatePayload,
   toExperimentUpdatePayload,
   validateExperimentDraft,
   type ExperimentArmDraft,
   type ExperimentDraft,
-  type ExperimentFieldErrors
+  type ExperimentFieldErrors,
+  type ExperimentGuardrailDraft
 } from '~/utils/experiments'
 import { classifierTagOptionsMap } from '~/utils/fact-predicates'
 
@@ -117,6 +123,12 @@ const parsedErrorRate = computed(() => parseExperimentErrorRate(draft.errorRate)
 
 const perIntervalRate = computed(() => experimentDraftPerIntervalErrorRate(draft))
 
+const shareTotal = computed(() => experimentDraftShareTotal(draft))
+
+const isTrafficDesign = computed(() => isTrafficSplitDesign(draft.design))
+
+const isCanaryArmLimitReached = computed(() => draft.design === 'canary' && draft.arms.length >= 2)
+
 const errorRateDisplay = computed(() =>
   parsedErrorRate.value === undefined ? 'Invalid (must be strictly between 0 and 1)' : formatErrorRateDisplay(parsedErrorRate.value)
 )
@@ -137,6 +149,8 @@ const resetFromProps = () => {
   draft.signals = next.signals
   draft.quality = next.quality
   draft.sample = next.sample
+  draft.stepsText = next.stepsText
+  draft.guardrails = next.guardrails
   draft.errorRate = next.errorRate
   draft.baseline = next.baseline
   draft.arms = next.arms
@@ -146,6 +160,54 @@ const resetFromProps = () => {
   submitError.value = ''
   submitErrorIsAA.value = false
   saving.value = false
+}
+
+watch(
+  () => draft.design,
+  nextDesign => {
+    if (isTrafficSplitDesign(nextDesign)) {
+      if (draft.quality !== '') draft.quality = ''
+
+      if (draft.guardrails.length === 0) {
+        draft.guardrails = [emptyExperimentGuardrailDraft()]
+      }
+    }
+
+    fieldErrors.value = {
+      ...fieldErrors.value,
+      shares: undefined,
+      steps: undefined,
+      guardrails: undefined,
+      guardrailErrors: undefined
+    }
+  }
+)
+
+const addGuardrail = () => {
+  const used = new Set(draft.guardrails.map(row => row.signal))
+  const nextOption = experimentGuardrailSignalOptions.find(option => !used.has(option.value))
+
+  draft.guardrails.push(emptyExperimentGuardrailDraft(nextOption?.value ?? 'served', ''))
+}
+
+const removeGuardrail = (index: number) => {
+  if (draft.guardrails.length <= 1) return
+  draft.guardrails.splice(index, 1)
+}
+
+const guardrailMarginInput = (row: ExperimentGuardrailDraft, value: string | number | undefined) => {
+  row.margin = value ?? ''
+
+  if (fieldErrors.value.guardrailErrors?.[row.key]) {
+    const nextRowErrors = { ...fieldErrors.value.guardrailErrors }
+
+    delete nextRowErrors[row.key]
+    fieldErrors.value = {
+      ...fieldErrors.value,
+      guardrailErrors: Object.keys(nextRowErrors).length > 0 ? nextRowErrors : undefined,
+      guardrails: Object.keys(nextRowErrors).length > 0 ? fieldErrors.value.guardrails : undefined
+    }
+  }
 }
 
 watch(baselineArmKey, () => {
@@ -186,6 +248,7 @@ const onArmNameInput = (arm: ExperimentArmDraft, event: Event) => {
 }
 
 const addArm = () => {
+  if (isCanaryArmLimitReached.value) return
   let index = draft.arms.length + 1
   const existing = new Set(draft.arms.map(arm => arm.name.trim()))
 
@@ -428,6 +491,142 @@ const onSubmit = async () => {
           </div>
         </fieldset>
 
+        <fieldset v-if="draft.design === 'split'" class="space-y-3 border-t border-default pt-4" data-split-shares>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <legend class="text-sm font-semibold text-highlighted">Traffic shares</legend>
+              <p class="text-xs text-muted">
+                Integer percent per arm (at least 1 each), summing to 100.
+              </p>
+            </div>
+            <UBadge
+              :color="shareTotal === 100 ? 'success' : 'neutral'"
+              variant="subtle"
+              size="xs"
+              data-share-total
+            >
+              Total: {{ shareTotal === null ? 'incomplete' : `${shareTotal}%` }}
+            </UBadge>
+          </div>
+          <p v-if="fieldErrors.shares" class="text-xs text-error" role="alert">{{ fieldErrors.shares }}</p>
+
+          <div class="grid gap-3 sm:grid-cols-2">
+            <UFormField
+              v-for="(arm, armIndex) in draft.arms"
+              :key="`share-${arm.key}`"
+              :label="`${arm.name.trim() || `Arm ${armIndex + 1}`} (%)`"
+            >
+              <UInput
+                :model-value="String(arm.share)"
+                :aria-label="`Arm ${armIndex + 1} share`"
+                type="number"
+                min="1"
+                max="99"
+                step="1"
+                placeholder="e.g. 50"
+                class="w-full"
+                @update:model-value="arm.share = $event ?? ''"
+              />
+            </UFormField>
+          </div>
+        </fieldset>
+
+        <fieldset v-if="draft.design === 'canary'" class="space-y-3 border-t border-default pt-4" data-canary-steps>
+          <legend class="text-sm font-semibold text-highlighted">Canary steps</legend>
+          <p class="text-xs text-muted">
+            Canary Experiments require exactly 2 arms. Enter strictly increasing integer percent steps for the challenger arm (1 to 100).
+          </p>
+          <UFormField label="Steps (%)" description="Comma-separated, strictly increasing, e.g. 5, 25, 100." :error="fieldErrors.steps">
+            <UInput
+              v-model="draft.stepsText"
+              aria-label="Canary steps"
+              placeholder="5, 25, 100"
+              class="w-full max-w-sm"
+            />
+          </UFormField>
+        </fieldset>
+
+        <fieldset v-if="isTrafficDesign" class="space-y-3 border-t border-default pt-4" data-experiment-guardrails>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <legend class="text-sm font-semibold text-highlighted">Guardrails</legend>
+              <p class="text-xs text-muted">
+                Required for split and canary Experiments. Each guardrail vetoes the challenger if its confidence interval proves it worse by more than the margin.
+              </p>
+            </div>
+            <UButton
+              type="button"
+              icon="i-lucide-plus"
+              label="Add guardrail"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              :disabled="draft.guardrails.length >= experimentGuardrailSignalOptions.length"
+              :title="draft.guardrails.length >= experimentGuardrailSignalOptions.length ? 'All allowed guardrail Signals are already added' : undefined"
+              @click="addGuardrail"
+            />
+          </div>
+          <p v-if="fieldErrors.guardrails" class="text-xs text-error" role="alert">{{ fieldErrors.guardrails }}</p>
+
+          <div
+            v-for="(row, index) in draft.guardrails"
+            :key="row.key"
+            class="space-y-2 rounded-md border border-default p-3"
+            :data-guardrail-index="index"
+          >
+            <div class="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+              <UFormField label="Signal">
+                <select
+                  v-model="row.signal"
+                  :aria-label="`Guardrail ${index + 1} signal`"
+                  class="w-full rounded-md border border-default bg-default px-2.5 py-1.5 text-sm text-default"
+                >
+                  <option
+                    v-for="option in experimentGuardrailSignalOptions"
+                    :key="option.value"
+                    :value="option.value"
+                  >
+                    {{ option.label }} ({{ option.value }})
+                  </option>
+                </select>
+              </UFormField>
+
+              <UFormField
+                label="Margin"
+                required
+                :description="`Required, in ${guardrailMarginRangeLabel(row.signal)}`"
+              >
+                <UInput
+                  :model-value="String(row.margin)"
+                  :aria-label="`Guardrail ${index + 1} margin`"
+                  type="number"
+                  step="any"
+                  min="0"
+                  :placeholder="`e.g. ${guardrailMarginRangeLabel(row.signal)}`"
+                  class="w-full"
+                  @update:model-value="guardrailMarginInput(row, $event)"
+                />
+              </UFormField>
+
+              <UButton
+                type="button"
+                icon="i-lucide-x"
+                :aria-label="`Remove guardrail ${index + 1}`"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                :disabled="draft.guardrails.length <= 1"
+                :title="draft.guardrails.length <= 1 ? 'At least one guardrail is required' : undefined"
+                @click="removeGuardrail(index)"
+              />
+            </div>
+
+            <p v-if="fieldErrors.guardrailErrors?.[row.key]" class="text-xs text-error" role="alert">
+              {{ fieldErrors.guardrailErrors[row.key] }}
+            </p>
+          </div>
+        </fieldset>
+
         <fieldset class="space-y-3 border-t border-default pt-4">
           <legend class="text-sm font-semibold text-highlighted">Error rate</legend>
           <div class="grid gap-3 sm:grid-cols-2">
@@ -473,11 +672,19 @@ const onSubmit = async () => {
           <legend class="text-sm font-semibold text-highlighted">Measures</legend>
           <p v-if="fieldErrors.measure" class="text-xs text-error" role="alert">{{ fieldErrors.measure }}</p>
 
-          <UFormField label="Quality measure" description="Requires a concluded A/A Experiment on the same match and baseline arm before starting an A/B.">
+          <UFormField
+            label="Quality measure"
+            :description="
+              isTrafficDesign
+                ? 'Finding fates (quality) is unavailable for split and canary Experiments because live-traffic evaluations are not paired.'
+                : 'Requires a concluded A/A Experiment on the same match and baseline arm before starting an A/B.'
+            "
+          >
             <select
               v-model="draft.quality"
               aria-label="Quality measure"
-              class="w-full max-w-xs rounded-md border border-default bg-default px-2.5 py-1.5 text-sm text-default"
+              :disabled="isTrafficDesign"
+              class="w-full max-w-xs rounded-md border border-default bg-default px-2.5 py-1.5 text-sm text-default disabled:opacity-60"
             >
               <option v-for="option in experimentQualityMeasureOptions" :key="option.value || 'none'" :value="option.value">
                 {{ option.label }}
@@ -591,6 +798,8 @@ const onSubmit = async () => {
               size="xs"
               color="neutral"
               variant="outline"
+              :disabled="isCanaryArmLimitReached"
+              :title="isCanaryArmLimitReached ? 'Canary Experiments require exactly 2 arms' : undefined"
               @click="addArm"
             />
           </div>

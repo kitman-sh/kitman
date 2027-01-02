@@ -1063,3 +1063,329 @@ describe('Experiments tab, detail page, and Classifier agreementErrorRate (KIT-8
     })
   })
 })
+
+describe('Split and canary Experiments (KIT-851)', () => {
+  test('AC1: creates a canary Experiment with steps and a guardrail margin, offers only allowed guardrail Signals, and refuses submit without a margin', async () => {
+    const requests: RecordedRequest[] = []
+    let items: Experiment[] = []
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body = parseBody(init)
+
+      requests.push({ method, url, body })
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'GET') {
+        return Response.json({ workspaceId: 'ws-1', items })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments' && method === 'POST') {
+        const parsed = decodeExperimentCreate(body)
+
+        const created = decodeExperiment({
+          ...makeExperiment({
+            id: 'exp-canary-1',
+            name: parsed.name,
+            match: parsed.match,
+            baseline: parsed.baseline,
+            design: parsed.design,
+            sample: undefined,
+            unit: parsed.unit,
+            measure: parsed.measure,
+            errorRate: parsed.errorRate ?? 0.05,
+            ...(parsed.steps === undefined ? undefined : { steps: parsed.steps }),
+            ...(parsed.guardrails === undefined ? undefined : { guardrails: parsed.guardrails })
+          }),
+          arms: parsed.arms
+        })
+
+        items = [created]
+
+        return Response.json(created, { status: 201 })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/model-profiles') {
+        return Response.json({ workspaceId: 'ws-1', items: [sonnetProfile, opusProfile] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/classifiers') {
+        return Response.json({ workspaceId: 'ws-1', items: [] })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-agents') {
+        return Response.json(programAgents)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/program-loops') {
+        return Response.json(programLoops)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
+        return Response.json({ workspaceId: 'ws-1', harnesses: [] })
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(AgentsPage, {
+      route: '/loops/-/agents?tab=experiments',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+    await settle()
+
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().includes('New experiment'))
+      ?.trigger('click')
+    await settle()
+
+    const body = bodyWrapper()
+
+    await body.get('input[aria-label="Experiment name"]').setValue('Reviewer canary')
+    await body.get('select[aria-label="Design"]').setValue('canary')
+    await settle()
+
+    // Quality measure is disabled on canary
+    const qualitySelect = body.get<HTMLSelectElement>('select[aria-label="Quality measure"]')
+
+    expect(qualitySelect.element.disabled).toBe(true)
+
+    // Guardrail signal options exclude enum and price Signals
+    const guardrailSelect = body.get<HTMLSelectElement>('select[aria-label="Guardrail 1 signal"]')
+    const optionValues = [...guardrailSelect.element.options].map(option => option.value)
+
+    expect(optionValues).toContain('served')
+    expect(optionValues).toContain('latency.ms')
+    expect(optionValues).not.toContain('failed.reason')
+    expect(optionValues).not.toContain('finding.fate')
+    expect(optionValues).not.toContain('price.usd')
+
+    // Select 'served', fill canary steps, leave margin blank -> refuse to submit
+    await guardrailSelect.setValue('served')
+    await body.get('input[aria-label="Canary steps"]').setValue('5, 25, 100')
+    await body.get('#experiment-editor-form').trigger('submit')
+    await settle()
+
+    expect(body.get('[data-experiment-guardrails]').text()).toContain('requires a margin')
+    expect(requests.filter(req => req.method === 'POST')).toHaveLength(0)
+
+    // Fill guardrail margin and submit -> sends expected JSON
+    await body.get('input[aria-label="Guardrail 1 margin"]').setValue('0.05')
+    await body.get('#experiment-editor-form').trigger('submit')
+    await settle()
+
+    const createReq = requests.find(
+      req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments'
+    )
+
+    expect(createReq?.body).toEqual({
+      name: 'Reviewer canary',
+      match: {},
+      arms: [
+        { name: 'control', set: {} },
+        { name: 'challenger', set: {} }
+      ],
+      baseline: 'control',
+      design: 'canary',
+      steps: [5, 25, 100],
+      guardrails: [{ signal: 'served', margin: 0.05 }],
+      unit: 'step',
+      measure: { signals: ['latency.ms'] },
+      errorRate: 0.05,
+      stop: 'auto'
+    })
+  })
+
+  test('AC2: detail page shows current canary step and shares, Advance calls experiments.advance, and Advance is disabled at the last step', async () => {
+    const requests: RecordedRequest[] = []
+
+    let current: ExperimentShow = {
+      ...makeExperiment({
+        id: 'exp-canary-adv',
+        name: 'Canary rollout',
+        design: 'canary',
+        sample: undefined,
+        measure: { signals: ['latency.ms'] },
+        steps: [5, 25, 100],
+        currentStepIndex: 1,
+        guardrails: [{ signal: 'served', margin: 0.05 }],
+        status: 'running',
+        revision: 2
+      }),
+      perInterval: 0.05
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body = parseBody(init)
+
+      requests.push({ method, url, body })
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv' && method === 'GET') {
+        return Response.json(current)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/history') {
+        return Response.json({
+          experimentId: 'exp-canary-adv',
+          owner: { workspaceId: 'ws-1' },
+          deleted: false,
+          items: []
+        })
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/advance' && method === 'POST') {
+        current = { ...current, currentStepIndex: 2, revision: 3 }
+
+        return Response.json(current)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
+        return Response.json({ workspaceId: 'ws-1', harnesses: [] })
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(ExperimentDetailPage, {
+      route: '/loops/-/agents/experiments/exp-canary-adv',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+    await settle()
+
+    expect(wrapper.get('[data-experiment-traffic]').text()).toContain('Step 2/3 (25%)')
+    expect(wrapper.get('[data-experiment-traffic]').text()).toContain('control 75% / challenger 25%')
+
+    const advanceButton = () =>
+      wrapper
+        .get('header')
+        .findAll('button')
+        .find(button => button.text().trim() === 'Advance')
+
+    expect(advanceButton()?.attributes('disabled')).toBeUndefined()
+
+    await advanceButton()?.trigger('click')
+    await settle()
+
+    expect(
+      requests.some(
+        req => req.method === 'POST' && req.url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-adv/advance'
+      )
+    ).toBe(true)
+
+    expect(wrapper.get('[data-experiment-traffic]').text()).toContain('Step 3/3 (100%)')
+    expect(advanceButton()?.attributes('disabled')).toBeDefined()
+    expect(advanceButton()?.attributes('title')).toContain('last canary step')
+  })
+
+  test('AC3: detail page shows a vetoed challenger with its guardrail, margin, interval, and timestamp', async () => {
+    const veto = {
+      signal: 'served',
+      margin: 0.05,
+      challenger: 'challenger',
+      baseline: 'control',
+      interval: { low: -0.2412, high: -0.0715 },
+      nPairs: 19,
+      errorRate: 0.05,
+      stepIndex: 1,
+      vetoedAt: '2026-12-22T14:30:00.000Z'
+    }
+
+    const vetoed: ExperimentShow = {
+      ...makeExperiment({
+        id: 'exp-canary-veto',
+        name: 'Vetoed canary',
+        design: 'canary',
+        sample: undefined,
+        measure: { signals: ['latency.ms'] },
+        steps: [5, 25, 100],
+        currentStepIndex: 1,
+        guardrails: [{ signal: 'served', margin: 0.05 }],
+        veto,
+        status: 'stopped',
+        revision: 3
+      }),
+      perInterval: 0.05
+    }
+
+    const history: ExperimentHistory = {
+      experimentId: 'exp-canary-veto',
+      owner: { workspaceId: 'ws-1' },
+      deleted: false,
+      items: [
+        {
+          id: 'rev-veto',
+          experimentId: 'exp-canary-veto',
+          owner: { workspaceId: 'ws-1' },
+          revision: 3,
+          action: 'vetoed',
+          name: 'Vetoed canary',
+          match: vetoed.match,
+          arms: vetoed.arms,
+          baseline: 'control',
+          design: 'canary',
+          steps: [5, 25, 100],
+          currentStepIndex: 1,
+          guardrails: [{ signal: 'served', margin: 0.05 }],
+          veto,
+          unit: 'step',
+          measure: vetoed.measure,
+          errorRate: 0.05,
+          stop: 'auto',
+          status: 'stopped',
+          createdBy: 'system',
+          createdAt: '2026-12-22T14:30:00.000Z'
+        }
+      ]
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://api.test')
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-veto') {
+        return Response.json(vetoed)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/experiments/exp-canary-veto/history') {
+        return Response.json(history)
+      }
+
+      if (url.pathname === '/v1/workspaces/ws-1/runners/models') {
+        return Response.json({ workspaceId: 'ws-1', harnesses: [] })
+      }
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(ExperimentDetailPage, {
+      route: '/loops/-/agents/experiments/exp-canary-veto',
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: makeRegistry() } }
+    })
+
+    mountedWrappers.push(wrapper)
+    await settle()
+
+    const vetoBanner = wrapper.get('[data-experiment-veto]')
+
+    expect(vetoBanner.text()).toContain('served')
+    expect(vetoBanner.text()).toContain('margin 0.05')
+    expect(vetoBanner.text()).toContain('[-0.2412, -0.0715]')
+    expect(vetoBanner.text()).toContain('challenger')
+    expect(vetoBanner.text()).toContain('n=19')
+    expect(vetoBanner.find('time').attributes('datetime')).toBe('2026-12-22T14:30:00.000Z')
+
+    const revisionVeto = wrapper.get('[data-revision-veto]')
+
+    expect(revisionVeto.text()).toContain('served')
+    expect(revisionVeto.text()).toContain('[-0.2412, -0.0715]')
+  })
+})

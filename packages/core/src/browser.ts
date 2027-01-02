@@ -75,10 +75,17 @@ export {
   ExperimentQualityMeasures,
   ExperimentStatuses,
   ExperimentUnits,
+  experimentCurrentShares,
+  experimentGuardrailSignalKind,
   experimentPerIntervalErrorRate,
   isAAExperiment,
   isClassifierArmSet,
   isSimilarArmSet,
+  validateExperimentCanarySteps,
+  validateExperimentGuardrail,
+  validateExperimentGuardrails,
+  validateExperimentMeasureForDesign,
+  validateExperimentShares,
   validateReplayExperimentSample
 } from './experiment'
 
