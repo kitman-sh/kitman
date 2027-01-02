@@ -4103,14 +4103,22 @@ describe('pm-mission and a failed Release', () => {
     expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain(
       'A later Release Run r-2 (v1.3.0) already deployed this merge to production.'
     )
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request.prompt).toContain(
+    expect(ran.openedDecisions).toHaveLength(1)
+    expect(ran.openedDecisions[0]?.prompt).toContain(
       'A later Release Run r-2 (v1.3.0) already deployed this merge to production.'
     )
-    expect(ran.openedQuestions[0]?.request).toMatchObject({
-      recommended: handleIt,
-      recommendationReason: expect.stringContaining('r-2 (v1.3.0)'),
-      pm: { kind: 'irreversible', recommendation: handleIt, missionId }
+    expect(ran.openedDecisions[0]?.decision).toMatchObject({
+      kind: 'irreversible',
+      recommendation: {
+        option: handleIt,
+        why: expect.stringContaining('r-2 (v1.3.0)')
+      }
+    })
+    expect(ran.openedDecisions[0]?.pm).toMatchObject({
+      kind: 'irreversible',
+      recommendation: 'I will handle it',
+      reason: expect.stringContaining('r-2 (v1.3.0)'),
+      missionId
     })
     expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toMatchObject([
       {
@@ -4142,11 +4150,11 @@ describe('pm-mission and a failed Release', () => {
       }
     })
 
-    expect(ran.openedQuestions).toHaveLength(1)
-    expect(ran.openedQuestions[0]?.request.prompt).toContain(
+    expect(ran.openedDecisions).toHaveLength(1)
+    expect(ran.openedDecisions[0]?.prompt).toContain(
       'A later Release Run r-3 (v1.4.0) already deployed this merge to staging.'
     )
-    expect(ran.openedQuestions[0]?.request.recommended).toBe(handleIt)
+    expect(ran.openedDecisions[0]?.decision.recommendation).toMatchObject({ option: handleIt })
   })
 
   it.each([

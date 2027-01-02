@@ -503,7 +503,7 @@ describe('conductor', () => {
             deployedBy: { runId: 'rel-2', tag: 'v1.4.1', target: 'production' }
           }
         },
-        answers: { 'released/release-failed': 'Taken over' }
+        answers: { 'released/release-failed': 'taken_over' }
       })
     )
 
@@ -532,7 +532,7 @@ describe('conductor', () => {
             deployedBy: { tag: 'v1.4.1', target: 'production' }
           }
         },
-        answers: { 'released/release-failed': 'Taken over' }
+        answers: { 'released/release-failed': 'taken_over' }
       })
     )
 

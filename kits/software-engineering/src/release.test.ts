@@ -1535,7 +1535,7 @@ describe('release', () => {
       const { run, names } = await underGrant(
         {},
         {
-          answers: { 'grant-deploy-target': 'Publish without deploying' },
+          answers: { 'grant-deploy-target': 'publish_only' },
           activities: {
             ...activities,
             deploy: {
@@ -5202,7 +5202,7 @@ describe('commands.release inside publish', () => {
       const run = yield* releaseRun({
         input: options.input ?? {},
         outputs: { 'notes/draft': drafted },
-        answers: { 'approve/ask': 'Approve' },
+        answers: { 'approve/ask': 'release' },
         verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
         commands: options.command === undefined ? {} : { 'publish/release': options.command },
         activities: {
@@ -5279,7 +5279,7 @@ describe('commands.release inside publish', () => {
         const run = yield* releaseRun({
           input: {},
           outputs: { 'notes/draft': drafted },
-          answers: { 'approve/ask': 'Approve', 'publish/grant-fallback:v1.4.0': 'Approve' },
+          answers: { 'approve/ask': 'release', 'publish/grant-fallback:v1.4.0': 'approve' },
           verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
           commands: {
             'publish/release': scriptedFailure('grant required', 'DeliveryGrantRequired'),

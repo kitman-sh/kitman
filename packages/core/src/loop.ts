@@ -1391,7 +1391,7 @@ export const QuestionEvidence = Schema.Struct({
 export type QuestionEvidence = (typeof QuestionEvidence)['Type']
 
 export const QuestionAnswer = Schema.Struct({
-  value: LoopSafeText,
+  value: QuestionText,
   /** Set when `value` is the id of an option the asker drafted in the conversation. */
   drafted: Schema.optionalKey(DraftedAnswer),
   /** Left out when the Run took the Question's default or full-auto answer, or its `unanswered` rule applied. */

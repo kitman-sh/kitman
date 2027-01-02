@@ -777,6 +777,8 @@ describe('Question options and answers share the Output credential rule', () => 
       stepKey: 'next:1',
       waitId: 'wait-1',
       prompt: 'How should the Step authenticate?',
+      acceptsDrafts: false,
+      askerWriting: false,
       responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
       status: 'answered' as const,
       default: queryLink,

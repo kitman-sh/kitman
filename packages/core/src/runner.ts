@@ -1040,6 +1040,7 @@ export const SessionKeptHarnessIds: readonly string[] = [
   'claude',
   'codex',
   'pi',
+  'opencode',
   'antigravity'
 ] satisfies readonly PinnedHarnessId[]
 
