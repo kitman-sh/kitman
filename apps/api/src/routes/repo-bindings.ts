@@ -247,6 +247,9 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
         Effect.gen(function* () {
           yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
 
+          if (actor.actorType === 'agent')
+            return yield* new ForbiddenError('Only a person may re-offer the Surface offer')
+
           return yield* (yield* RepoBindingService).reofferSurface(params.workspaceId, params.repoBindingId)
         })
       )
