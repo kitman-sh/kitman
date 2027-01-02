@@ -43,7 +43,7 @@ const DecisionList = Schema.Struct({
 const DecisionQuery = Schema.Struct({
   status: Schema.optionalKey(DecisionStatus),
   limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
-  offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0))),
+  offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(10_000))),
   cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 

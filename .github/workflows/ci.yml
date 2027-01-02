@@ -225,13 +225,16 @@ jobs:
       fail-fast: false
       matrix:
         files: ${{ fromJSON(needs.changes.outputs.vm-jobs) }}
+    env:
+      # `platform-builds` alone keeps what it built in a database.
+      POSTGRES_URL: ${{ contains(join(matrix.files, ' '), 'platform-builds') && 'postgres://kitman:kitman@localhost:5432/kitman' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/platform
         with:
-          postgres: 'false'
+          postgres: ${{ env.POSTGRES_URL != '' }}
       # /dev/kvm belongs to a group the runner's user is not in, Ubuntu denies srt its user namespaces, and a user's
       # services run only while a session or lingering keeps their manager.
       - name: Let this user start VMs, sandboxes and services

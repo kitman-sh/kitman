@@ -54,6 +54,8 @@ export type EnvironmentWork =
       readonly workUnitId: string
       /** `undefined` only for a Run without a repository. */
       readonly repoBindingId: string | undefined
+      /** Set on an agent Environment kept idle between Steps of its Run, so a restarted Runner does not treat it as a Step's. */
+      readonly idle?: true
     }
   | {
       /** What is prepared may be for a Run's work, or for all of a repository's to come. */
@@ -70,10 +72,15 @@ export type EnvironmentWork =
     }
 
 /**
- * A directory of this machine that an Environment reads at `target`. Nothing in it can change it, not even root. The
- * pinned Engine starts no VM with more than 7.
+ * A directory of this machine that an Environment reads at `target`, read-only by default so nothing in it can change
+ * it, not even root. With `writable`, the Environment may write to it too. The pinned Engine starts no VM with more
+ * than 7.
  */
-export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
+export type EnvironmentMount = {
+  readonly source: string
+  readonly target: EnvironmentPath
+  readonly writable?: true
+}
 
 /** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
 export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>
@@ -96,6 +103,12 @@ export type EnvironmentSpec = {
   readonly env?: Readonly<Record<string, string>>
 }
 
+/** A TCP port forwarded from this machine's loopback (`127.0.0.1` / `::1`) to an Environment. */
+export type EnvironmentPort = {
+  readonly host: number
+  readonly guest: number
+}
+
 /** `stopped` is an Environment whose VM ended without being asked to. */
 export type EnvironmentState = 'created' | 'running' | 'paused' | 'stopped'
 
@@ -108,6 +121,8 @@ export type Environment = {
   readonly memoryMib?: number
   /** Left out when it has none. */
   readonly mounts?: readonly EnvironmentMount[]
+  /** TCP ports forwarded from this machine's loopback to the Environment; left out when it has none. */
+  readonly ports?: readonly EnvironmentPort[]
 }
 
 /** The labels an Environment must all have; an absent one matches any. */
@@ -127,12 +142,19 @@ export type CommandSpec = {
   readonly cwd?: string
   /** Added to the image's environment, over the Environment's own. */
   readonly env?: Readonly<Record<string, string>>
+  /** The user id to run the command as; the image's user by default. */
+  readonly user?: string
   /** Any text that tells who finds the command later, through `noted`, what it was. */
   readonly note?: string
 }
 
 /** A command in an Environment. Its two ids are enough to follow it, from any process. */
-export type Command = { readonly environment: string; readonly id: string; readonly name?: string }
+export type Command = {
+  readonly environment: string
+  readonly id: string
+  readonly name?: string
+  readonly user?: string
+}
 
 export type CommandExit = {
   /** As a shell gives it: 128 and the signal's number for a command a signal ended. */
@@ -302,6 +324,11 @@ export type EngineValue = {
   ) => Effect.Effect<EnvironmentLoss | undefined, EngineUnavailable | EngineRefused>
   /** Holds an Environment to another `network` from its next connection on; its open ones to what that blocks are closed. */
   readonly setNetwork: (environment: string, network: EnvironmentNetwork) => Effect.Effect<void, EngineError>
+  /**
+   * Replaces an Environment's TCP ports forwarded on this machine's loopback (`127.0.0.1` / `::1`) without changing
+   * what the Environment may reach.
+   */
+  readonly setPorts?: (environment: string, ports: readonly EnvironmentPort[]) => Effect.Effect<void, EngineError>
   /**
    * Has Egress swap these references, and no others, in what an Environment sends, from its next request on. They are
    * the Environment's alone, and end with it. It must `trust` its Runner's certificate first.

@@ -166,7 +166,7 @@ const seed = Effect.gen(function* () {
     name: runnerId,
     status: 'active',
     capabilitiesJson: {
-      harnesses: ['claude', 'opencode'],
+      harnesses: ['claude', 'opencode', 'unkept'],
       configWriters: [],
       sandboxBackends: ['host'],
       deliveryTools: [],
@@ -239,7 +239,7 @@ const claimStep = (harnesses: readonly string[] = ['claude', 'opencode']) =>
   )
 
 /** Admits a Run, starts an agent Step on `harness`, and claims it. */
-const startedStep = (harness: 'claude' | 'opencode') =>
+const startedStep = (harness: 'claude' | 'opencode' | 'unkept') =>
   Effect.gen(function* () {
     const admitted = yield* inApp(
       ProgramRunStore.use(store =>
@@ -644,9 +644,9 @@ contract('agent mid-Step reply turns', () => {
       })
   )
 
-  it.live('does not queue a reply turn for a Harness whose session Kitman does not keep (opencode)', () =>
+  it.live('does not queue a reply turn for a Harness whose session Kitman does not keep', () =>
     Effect.gen(function* () {
-      const { runId, stepAttemptId, claimed } = yield* startedStep('opencode')
+      const { runId, stepAttemptId, claimed } = yield* startedStep('unkept')
       const api = yield* stepApi(claimed)
       const asked = yield* api.ask(decisionAsk)
       const questionId = responseId(asked.body)
@@ -655,7 +655,7 @@ contract('agent mid-Step reply turns', () => {
       yield* asAda.replyToQuestion(runId, questionId, say('Hello?'))
 
       expect((yield* readWorkUnit(stepAttemptId))?.leaseId).toBeNull()
-      expect(yield* claimStep(['opencode'])).toBeUndefined()
+      expect(yield* claimStep(['unkept'])).toBeUndefined()
       expect(yield* claimStep(['claude'])).toBeUndefined()
     })
   )

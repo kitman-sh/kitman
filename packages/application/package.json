@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./deployed-loop": "./src/deployed-loop.test-support.ts",
+    "./release-builds-harness": "./src/release-builds.test-support.ts",
     "./fake-s3": "./src/fake-s3.test-support.ts",
     "./fake-npm-registry": "./src/fake-npm-registry.test-support.ts",
     "./secret-keyring-fixture": "./src/secret-keyring.fixture.ts"
@@ -14,7 +15,8 @@
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "vitest run",
     "secrets:rewrap": "bun src/rewrap-secrets.main.ts",
-    "failure-summaries:redact": "bun src/redact-failure-summaries.main.ts"
+    "failure-summaries:redact": "bun src/redact-failure-summaries.main.ts",
+    "signals:catch-up": "bun src/signals-catch-up.main.ts"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.2",

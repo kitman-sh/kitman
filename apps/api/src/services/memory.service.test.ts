@@ -86,6 +86,7 @@ const memoryRow = (overrides: Partial<typeof memories.$inferSelect> = {}): typeo
   createdByActorType: 'human',
   createdByActorId: 'user-1',
   approvedByUserId: null,
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
@@ -116,7 +117,7 @@ function createDb(input: {
     return []
   }
 
-  return {
+  const db = {
     select: () => {
       input.selectCalls?.push(1)
 
@@ -135,7 +136,9 @@ function createDb(input: {
                     limit: (limit: number) =>
                       Effect.succeed(
                         (table === memories ? (input.listedMemories ?? rowsFor(table)) : rowsFor(table)).slice(0, limit)
-                      )
+                      ),
+                    for: () =>
+                      Effect.succeed(table === memories ? (input.listedMemories ?? rowsFor(table)) : rowsFor(table))
                   }
                 )
             })
@@ -195,7 +198,15 @@ function createDb(input: {
           })
         })
       }
-    }
+    },
+    delete: () => ({
+      where: () => Effect.succeed([])
+    })
+  }
+
+  return {
+    ...db,
+    transaction: <A>(run: <TxType>(tx: TxType) => Effect.Effect<A, Error>) => run(db)
   }
 }
 

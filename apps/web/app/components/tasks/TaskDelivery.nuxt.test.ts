@@ -94,4 +94,59 @@ describe('where a Task’s changes are', () => {
 
     expect(wrapper.find('section').exists()).toBe(false)
   })
+
+  test('says not released yet and links the failed latest Release Run when a repository has Releases', async () => {
+    const wrapper = await mount({
+      status: 'unreleased',
+      changeRequests: [
+        change({
+          hasReleases: true,
+          latestFailedRelease: { runId: 'run/1', status: 'completed', outcome: 'deploy_failed', tag: 'v1.2.0' }
+        })
+      ]
+    })
+
+    expect(wrapper.text()).toContain('Merged, not released yet')
+    expect(wrapper.text()).toContain('merged to main, not released yet')
+    const link = wrapper.find('a[data-failed-release]')
+
+    expect(link.attributes('href')).toBe('/runs/run%2F1')
+    expect(link.text()).toBe('v1.2.0')
+    expect(wrapper.text()).toContain('failed (deploy failed)')
+  })
+
+  test('hides unreleased wording and failed Release link for a repository without Releases', async () => {
+    const wrapper = await mount({
+      status: 'unreleased',
+      changeRequests: [
+        change({
+          hasReleases: false,
+          latestFailedRelease: { runId: 'run-1', status: 'failed' }
+        })
+      ]
+    })
+
+    expect(wrapper.text()).not.toContain('not released')
+    expect(wrapper.text()).not.toContain('latest release')
+    expect(wrapper.find('a[data-failed-release]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('merged to main')
+  })
+
+  test('hides the note and failed Release link once a full Release holds the change', async () => {
+    const wrapper = await mount({
+      status: 'released',
+      changeRequests: [
+        change({
+          status: 'released',
+          hasReleases: true,
+          release: { id: 'full', tag: 'v1.0.0', version: '1.0.0', url: 'https://forge.test/full' },
+          latestFailedRelease: { runId: 'run-1', status: 'failed' }
+        })
+      ]
+    })
+
+    expect(wrapper.find('a[href="https://forge.test/full"]').text()).toBe('1.0.0')
+    expect(wrapper.text()).not.toContain('not released')
+    expect(wrapper.find('a[data-failed-release]').exists()).toBe(false)
+  })
 })

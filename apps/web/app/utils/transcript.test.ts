@@ -133,6 +133,19 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('a command its Environment had no memory for is named with the memory that had', () => {
+    expect(transcriptRows([entry(1, { kind: 'command_out_of_memory', command: 'node tsc', memoryMib: 8192 })])).toEqual(
+      [
+        {
+          kind: 'command_out_of_memory',
+          key: 1,
+          at: entry(1).createdAt,
+          text: 'The Environment ran out of its 8 GiB of memory, which ended a command of the agent: node tsc'
+        }
+      ]
+    )
+  })
+
   test('a host the network refused says who can allow it', () => {
     expect(
       transcriptRows([entry(1, { kind: 'network_host_refused', host: 'example.com', reason: 'blocked_by_team' })])

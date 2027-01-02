@@ -70,6 +70,8 @@ kitman run start build ENG-143 --override-blockers
 
 Invite teammates under **Settings → Members**. Everyone in the Workspace sees every Team and can join it, except a private one. That's for its members only.
 
+Configure semantic search under **Settings → Finding related work** (it starts at `none` on every install). Tasks show a **Possibly the same work** section for duplicate suggestions; see [Finding related work](/docs/finding-related-work) and the opt-in [Dedupe Loop](/docs/loops/dedupe).
+
 ## From the keyboard
 
 | Key | Does            |

@@ -81,6 +81,27 @@ describe('a docker attempt’s home', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('trusts the workspace for Codex in vm without writing auth.json', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vm-home-' })
+
+      yield* prepareDockerHome({
+        adapter: adapter('codex'),
+        home,
+        workspace: '/runs/work',
+        configDir: '/runs/config',
+        environment: { OPENAI_API_KEY: 'secret://runner/OPENAI_API_KEY' },
+        sandbox: 'vm'
+      })
+
+      expect(yield* fs.exists(`${home}/.codex/auth.json`)).toBe(false)
+      expect(yield* fs.readFileString(`${home}/.codex/config.toml`)).toBe(
+        '[projects."/runs/work"]\ntrust_level = "trusted"\n'
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('leaves a Harness that keeps its state elsewhere alone', () =>
     Effect.gen(function* () {
       const { fs, home } = yield* prepared('pi', { ANTHROPIC_API_KEY: 'key', OPENAI_API_KEY: 'key' })

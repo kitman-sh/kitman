@@ -1,7 +1,9 @@
 import { Compile } from 'typebox/schema'
 import { hmacSha256, timingSafeEqualText } from './crypto'
 import { encodeJsonStringSync } from './json'
-import { scanDurableSurface, type RedactionFinding } from './redaction'
+import type { StepBrief } from './loop'
+import type { AgentCapability, AgentEffort } from './loop-layers'
+import { durableSurfaceRefusal } from './redaction'
 import { runFileReferences, type CitedRunFile } from './run-file'
 import type { JsonObject } from './runtime-type'
 
@@ -43,66 +45,21 @@ export function validateAgentOutput(
   if (refused.length > 0) return { ok: false, message: refused.slice(0, 5).join('; ') }
 
   // An Output is prose an agent writes, such as a plan, so it runs past the 1 KiB a durable field otherwise keeps.
-  const scan = scanDurableSurface(output, 'output', { maxTextLength: maxOutputTextLength })
+  const scan = durableSurfaceRefusal(output, 'output', { maxTextLength: maxOutputTextLength })
 
-  return scan.clean
+  return scan === undefined
     ? { ok: true }
-    : {
-        ok: false,
-        message: `Output refused: ${scan.findings
-          .slice(0, 5)
-          .map(finding => `${finding.path} ${refusalReason(finding)}`)
-          .join('; ')}. Correct those fields and submit again.`
-      }
+    : { ok: false, message: `Output refused: ${scan}. Correct those fields and submit again.` }
 }
 
 export const maxOutputTextLength = 64 * 1024
 
-// Names the rule only; the finding's value never goes back to the agent.
-const refusalReason = (finding: RedactionFinding) =>
-  finding.rule === 'unbounded-text'
-    ? `is longer than ${maxOutputTextLength} characters`
-    : finding.rule === 'unsupported-value'
-      ? 'holds a value that is not text, a number, a boolean or null'
-      : `looks like ${classificationNames[finding.classification]}${spanOf(finding)}${ruleHint(finding.rule)}`
+const stepBriefContextPackMarker = '\n\n# Context Pack\n\n'
 
-// One-based and inclusive, as a person counts characters.
-const spanOf = (finding: RedactionFinding) =>
-  finding.span === undefined ? '' : ` at characters ${finding.span.start + 1}–${finding.span.end}`
+const stepBriefOutputHeader =
+  '\n\n# Output\n\nWhen you are done, call the Kitman MCP tool submit_output exactly once with your Output, as submit_output({ output: <your Output> }). It must match this JSON Schema:\n\n'
 
-const ruleHints = new Map([
-  ['private-key', 'a private key block'],
-  ['bearer-token', 'a bearer token'],
-  ['provider-token', 'a provider token such as ghp_ or glpat-'],
-  ['credential-assignment', 'a value after a word such as token, secret or password'],
-  ['credential-url', 'a link with a user, a password or a query']
-])
-
-const credentialRules = new Set(['private-key', 'bearer-token', 'provider-token', 'credential-assignment'])
-
-const ruleHint = (rule: string) => {
-  const hint = ruleHints.get(rule)
-
-  if (hint === undefined) return ''
-
-  return credentialRules.has(rule)
-    ? ` (${rule}: ${hint}). Write a placeholder such as <token> or a secret reference instead, or reword it`
-    : ` (${rule}: ${hint})`
-}
-
-const classificationNames: Record<RedactionFinding['classification'], string> = {
-  secret: 'a secret',
-  credential: 'a credential',
-  pii: 'personal data',
-  source: 'pasted source code',
-  log: 'a pasted log',
-  diff: 'a pasted diff',
-  transcript: 'a pasted transcript',
-  provider_payload: 'a raw provider payload',
-  url: 'a URL with credentials or a query',
-  path: 'a local file path',
-  unknown: 'unsafe content'
-}
+const programStepToolsMarker = 'Kitman tools: ask a person only with ask.'
 
 /** The Step brief: the Harness's system prompt where it takes one there, otherwise the first message. */
 export function renderStepBriefPrompt(input: {
@@ -117,6 +74,26 @@ export function renderStepBriefPrompt(input: {
   ]
     .filter(part => part !== undefined)
     .join('\n\n')
+}
+
+/**
+ * Extracts the rendered Context Pack markdown from a `renderStepBriefPrompt` prompt string.
+ * Returns `undefined` when the prompt has no `# Context Pack` section before the `# Output` section.
+ */
+export function extractStepBriefContextMarkdown(prompt: string): string | undefined {
+  const outputStart = prompt.lastIndexOf(stepBriefOutputHeader)
+
+  if (outputStart === -1) return undefined
+
+  const toolsStart = prompt.lastIndexOf(programStepToolsMarker, outputStart)
+  const searchFrom = toolsStart === -1 ? 0 : toolsStart
+  const markerStart = prompt.indexOf(stepBriefContextPackMarker, searchFrom)
+
+  if (markerStart === -1 || markerStart >= outputStart) return undefined
+
+  const content = prompt.slice(markerStart + stepBriefContextPackMarker.length, outputStart)
+
+  return content.length === 0 ? undefined : content
 }
 
 type ContextArtifact = { readonly title: string; readonly kind: string; readonly text: string }
@@ -243,6 +220,84 @@ export const programStepInstruction = (
   ]
     .filter(part => part !== undefined)
     .join('\n\n')
+
+export interface BuildStepBriefFromLaunchInput {
+  readonly stepAttemptId: string
+  readonly launch: {
+    readonly harness: string
+    readonly model?: string | undefined
+    readonly effort?: AgentEffort | undefined
+    readonly prompt: string
+    readonly outputSchema: JsonObject
+    readonly toolless?: boolean | undefined
+    readonly untrustedEvidence?: string | undefined
+    readonly tools?: readonly AgentCapability[] | undefined
+    readonly skills?: readonly string[] | undefined
+    readonly skill?: string | undefined
+  }
+  readonly kits?: StepBrief['kits']
+  readonly installedSkills?: ReadonlySet<string>
+  readonly runSkillFile?: string | undefined
+  readonly contextMarkdown?: string | undefined
+  readonly contextPack?: StepBrief['contextPack']
+}
+
+/**
+ * Shared brief builder used both when a Runner claims a live agent Step and when a Replay
+ * Experiment rebuilds each arm's brief from the stored launch and pinned Kit versions.
+ */
+export function buildStepBriefFromLaunch(input: BuildStepBriefFromLaunchInput): StepBrief {
+  const { launch, stepAttemptId } = input
+  const outputSchema = launch.outputSchema
+
+  // A Judgement's brief is its Intent and its evidence alone, and the untrusted evidence goes last.
+  if (launch.untrustedEvidence !== undefined) {
+    return {
+      stepAttemptId,
+      harness: launch.harness,
+      ...(launch.model === undefined ? undefined : { model: launch.model }),
+      ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+      prompt: `${renderStepBriefPrompt({ instruction: launch.prompt, outputSchema })}\n\n${launch.untrustedEvidence}`,
+      outputSchema,
+      toolless: true
+    }
+  }
+
+  if (launch.toolless === true) {
+    return {
+      stepAttemptId,
+      harness: launch.harness,
+      ...(launch.model === undefined ? undefined : { model: launch.model }),
+      ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+      prompt: renderStepBriefPrompt({ instruction: launch.prompt, outputSchema }),
+      outputSchema,
+      toolless: true
+    }
+  }
+
+  const listedSkills = launch.skills ?? []
+  const installed = input.installedSkills ?? new Set<string>()
+
+  return {
+    stepAttemptId,
+    harness: launch.harness,
+    ...(launch.model === undefined ? undefined : { model: launch.model }),
+    ...(launch.effort === undefined ? undefined : { effort: launch.effort }),
+    tools: launch.tools ?? [],
+    listedSkills,
+    prompt: renderStepBriefPrompt({
+      instruction: programStepInstruction(launch.prompt, {
+        missingSkills: listedSkills.filter(skill => !installed.has(skill)),
+        ...(launch.skill === undefined ? undefined : { runSkill: { name: launch.skill, skill: input.runSkillFile } })
+      }),
+      ...(input.contextMarkdown === undefined ? undefined : { contextPackMarkdown: input.contextMarkdown }),
+      outputSchema
+    }),
+    ...(input.contextPack === undefined ? undefined : { contextPack: input.contextPack }),
+    outputSchema,
+    ...(input.kits === undefined ? undefined : { kits: input.kits })
+  }
+}
 
 type StepCredentialLease = {
   readonly stepAttemptId: string

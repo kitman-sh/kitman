@@ -113,6 +113,47 @@ import type {
   ProjectedRunner,
   RunnerActivityList,
   RunnerSummary,
+  RunnerModelsList,
+  RunnerModelsQuery,
+  ModelProfile,
+  ModelProfileCreate,
+  ModelProfileDeleted,
+  ModelProfileHistory,
+  ModelProfileList,
+  ModelProfileQuery,
+  ModelProfileRestore,
+  ModelProfileSaved,
+  ModelProfileUpdate,
+  Classifier,
+  ClassifierCreate,
+  ClassifierDeleted,
+  ClassifierHistory,
+  ClassifierList,
+  ClassifierQuery,
+  ClassifierCorrectionRequest,
+  ClassifierCorrectionResult,
+  ClassifierRestore,
+  TaskClassifierTagsResponse,
+  ClassifierUpdate,
+  AgentRule,
+  AgentRuleCreate,
+  AgentRuleDeleted,
+  AgentRuleHistory,
+  AgentRuleList,
+  AgentRuleQuery,
+  AgentRuleReorder,
+  AgentRuleRestore,
+  AgentRuleUpdate,
+  Experiment,
+  ExperimentActionInput,
+  ExperimentProposeInput,
+  ExperimentCreate,
+  ExperimentDeleted,
+  ExperimentHistory,
+  ExperimentList,
+  ExperimentQuery,
+  ExperimentShow,
+  ExperimentUpdate,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -128,6 +169,7 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -142,6 +184,8 @@ import type {
   RunnerSettingsHistory,
   RunnerEnvironments,
   RunnerEnvironmentsQuery,
+  RunnerRoom,
+  RunnerRoomQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -241,6 +285,12 @@ import type {
   RunDrift,
   RunDriftDismiss,
   RunFileList,
+  ReviewFindingList,
+  AgentReport,
+  AgentReportDimension,
+  SignalGroupDimension,
+  SignalName,
+  SignalQueryResult,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -255,6 +305,10 @@ import type {
   RunRecoverInput,
   RunConversation,
   RunConversationClaimInput,
+  RunPortsInput,
+  RunPortsResult,
+  RunTerminalOpenInput,
+  RunTerminalOpenResult,
   RunConversationCompleteInput,
   RunConversationEndInput,
   RunConversationLease,
@@ -298,6 +352,9 @@ import type {
   LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
+  AgentResolveRequest,
+  AgentResolveResponse,
+  ResolvedProgramAgent,
   SecretDeployTarget,
   SecretList,
   NetworkHostList,
@@ -359,6 +416,7 @@ import type {
   Run,
   RunDisplayState,
   StepAttempt,
+  ChoiceExplainResponse,
   Question,
   QuestionMessage,
   QuestionMessagePage,
@@ -393,6 +451,25 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
+  TeamEmbedder,
+  TeamEmbedderSet,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderRetryResult,
+  WorkspaceEmbedderSet,
+  WorkspaceEmbedderStatus,
+  SimilarClickInput,
+  SimilarClickResult,
+  SimilarInput,
+  SimilarResult,
+  RelationSuggestionAcceptInput,
+  RelationSuggestionAcceptResult,
+  RelationSuggestionDismissInput,
+  RelationSuggestionList,
+  RelationSuggestionRecord,
+  WorkspaceEmbedderUsage,
+  WorkspaceEmbedderUsageQuery,
   WorkspaceList,
   FeedbackBugSend,
   FeedbackPreview,
@@ -401,6 +478,7 @@ import type {
   FeedbackSend,
   FeedbackResolve,
   FeedbackResolution,
+  TaskFeedbackRef,
   FeedbackBlock,
   FeedbackBlocker,
   FeedbackDraft,
@@ -424,6 +502,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  RepoReleaseCommand,
   MissionDelivery as ProjectDelivery,
   PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
@@ -1162,6 +1241,94 @@ export class KitmanEffectClient {
     })
   }
 
+  getWorkspaceEmbedder(workspaceId: string): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
+    return this.request('getWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
+      headers: this.headers()
+    })
+  }
+
+  getWorkspaceEmbedderStatus(workspaceId: string): Effect.Effect<WorkspaceEmbedderStatus, KitmanClientError> {
+    return this.request('getWorkspaceEmbedderStatus', `/workspaces/${segment(workspaceId)}/embedder/status`, {
+      headers: this.headers()
+    })
+  }
+
+  findSimilar(workspaceId: string, input: SimilarInput): Effect.Effect<SimilarResult, KitmanClientError> {
+    return this.request('findSimilar', `/workspaces/${segment(workspaceId)}/similar`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  recordSimilarClick(
+    workspaceId: string,
+    input: SimilarClickInput
+  ): Effect.Effect<SimilarClickResult, KitmanClientError> {
+    return this.request('recordSimilarClick', `/workspaces/${segment(workspaceId)}/similar/clicks`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceEmbedderUsage(
+    workspaceId: string,
+    options: WorkspaceEmbedderUsageQuery = {}
+  ): Effect.Effect<WorkspaceEmbedderUsage, KitmanClientError> {
+    const query = options.since === undefined ? '' : `?since=${encodeURIComponent(options.since)}`
+
+    return this.request('getWorkspaceEmbedderUsage', `/workspaces/${segment(workspaceId)}/embedder/usage${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  getWorkspaceEmbedderFailed(workspaceId: string): Effect.Effect<WorkspaceEmbedderFailed, KitmanClientError> {
+    return this.request('getWorkspaceEmbedderFailed', `/workspaces/${segment(workspaceId)}/embedder/failed`, {
+      headers: this.headers()
+    })
+  }
+
+  retryWorkspaceEmbedder(
+    workspaceId: string,
+    input: WorkspaceEmbedderRetryInput = {}
+  ): Effect.Effect<WorkspaceEmbedderRetryResult, KitmanClientError> {
+    return this.request('retryWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder/retry`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  setWorkspaceEmbedder(
+    workspaceId: string,
+    input: WorkspaceEmbedderSet
+  ): Effect.Effect<WorkspaceEmbedder, KitmanClientError> {
+    return this.request('setWorkspaceEmbedder', `/workspaces/${segment(workspaceId)}/embedder`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getTeamEmbedder(workspaceId: string, teamId: string): Effect.Effect<TeamEmbedder, KitmanClientError> {
+    return this.request('getTeamEmbedder', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/embedder`, {
+      headers: this.headers()
+    })
+  }
+
+  setTeamEmbedder(
+    workspaceId: string,
+    teamId: string,
+    input: TeamEmbedderSet
+  ): Effect.Effect<TeamEmbedder, KitmanClientError> {
+    return this.request('setTeamEmbedder', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/embedder`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   previewFeedback(
     workspaceId: string,
     input: FeedbackPreviewRequest
@@ -1292,6 +1459,12 @@ export class KitmanEffectClient {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  getTaskFeedback(taskId: string): Effect.Effect<TaskFeedbackRef, KitmanClientError> {
+    return this.request('getTaskFeedback', `/tasks/${segment(taskId)}/feedback`, {
+      headers: this.headers()
     })
   }
 
@@ -2674,6 +2847,46 @@ export class KitmanEffectClient {
     )
   }
 
+  listTaskRelationSuggestions(
+    workspaceId: string,
+    taskId: string,
+    options: { readonly limit?: number } = {}
+  ): Effect.Effect<RelationSuggestionList, KitmanClientError> {
+    const query = options.limit === undefined ? '' : `?limit=${encodeURIComponent(String(options.limit))}`
+
+    return this.request(
+      'listTaskRelationSuggestions',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/suggestions${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  acceptTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input: RelationSuggestionAcceptInput
+  ): Effect.Effect<RelationSuggestionAcceptResult, KitmanClientError> {
+    return this.request(
+      'acceptTaskRelationSuggestion',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/suggestions/${segment(candidateTaskId)}/accept`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  dismissTaskRelationSuggestion(
+    workspaceId: string,
+    taskId: string,
+    candidateTaskId: string,
+    input: RelationSuggestionDismissInput = {}
+  ): Effect.Effect<RelationSuggestionRecord, KitmanClientError> {
+    return this.request(
+      'dismissTaskRelationSuggestion',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/suggestions/${segment(candidateTaskId)}/dismiss`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
   markTeamTaskDuplicate(
     workspaceId: string,
     taskId: string,
@@ -3353,6 +3566,18 @@ export class KitmanEffectClient {
     )
   }
 
+  /** A repository's configured `commands.release`, read from its default branch `kitman.config.ts` via the forge. */
+  getRepoReleaseCommand(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<RepoReleaseCommand, KitmanClientError> {
+    return this.request(
+      'getRepoReleaseCommand',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/release-command`,
+      { headers: this.headers() }
+    )
+  }
+
   setDeployTargets(
     workspaceId: string,
     repoBindingId: string,
@@ -3513,6 +3738,18 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Reverts an applied model_profile, agent_rule, or classifier Proposal by restoring its base revision. */
+  revertProposal(
+    proposalId: string,
+    input: ProposalApplicationInput
+  ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
+    return this.request('revertProposal', `/proposals/${segment(proposalId)}/revert`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   /** The Vision's open mission Proposals, by rank. */
   listMissionProposals(visionId: string): Effect.Effect<MissionProposalList, KitmanClientError> {
     return this.request('listMissionProposals', `/visions/${segment(visionId)}/mission-proposals`, {
@@ -3657,6 +3894,12 @@ export class KitmanEffectClient {
     })
   }
 
+  explainChoice(attemptId: string): Effect.Effect<ChoiceExplainResponse, KitmanClientError> {
+    return this.request('explainChoice', `/choices/${segment(attemptId)}/explain`, {
+      headers: this.headers()
+    })
+  }
+
   /** Holds an unsettled Run: Runners are offered none of its work until it resumes, and nothing is canceled. */
   pauseRun(runId: string): Effect.Effect<Run, KitmanClientError> {
     return this.request('pauseRun', `/runs/${segment(runId)}/pause`, { method: 'POST', headers: this.headers() })
@@ -3686,6 +3929,24 @@ export class KitmanEffectClient {
   /** The Run's open converse Step, for the person who started the Run: what a session is launched from. */
   openRunConversation(runId: string): Effect.Effect<RunConversation, KitmanClientError> {
     return this.request('openRunConversation', `/runs/${segment(runId)}/conversation`, { headers: this.headers() })
+  }
+
+  /** Authorizes and audits listing, opening, or closing a forwarded port in a Run's Environment. */
+  authorizeRunPorts(runId: string, input: RunPortsInput): Effect.Effect<RunPortsResult, KitmanClientError> {
+    return this.request('authorizeRunPorts', `/runs/${segment(runId)}/ports`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Authorizes, audits, and records in the Transcript opening a shell or attaching in a Run's Environment. */
+  openRunTerminal(runId: string, input: RunTerminalOpenInput): Effect.Effect<RunTerminalOpenResult, KitmanClientError> {
+    return this.request('openRunTerminal', `/runs/${segment(runId)}/terminal`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
   /** Claims the Run's converse Step with a lease; `takeOver` fences out a live one. */
@@ -3783,6 +4044,27 @@ export class KitmanEffectClient {
     const query = options.step === undefined ? '' : `?${new URLSearchParams({ step: options.step }).toString()}`
 
     return this.request('listRunFiles', `/runs/${segment(runId)}/files${query}`, { headers: this.headers() })
+  }
+
+  listFindings(options: {
+    readonly runId?: string
+    readonly changeRequestId?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Effect.Effect<ReviewFindingList, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.runId !== undefined) params.set('runId', options.runId)
+
+    if (options.changeRequestId !== undefined) params.set('changeRequestId', options.changeRequestId)
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+    const query = `?${params.toString()}`
+
+    return this.request('listFindings', `/findings${query}`, { headers: this.headers() })
   }
 
   runFileUrls(runId: string, request: RunFileUrlsRequest): Effect.Effect<RunFileUrls, KitmanClientError> {
@@ -3995,18 +4277,62 @@ export class KitmanEffectClient {
     )
   }
 
-  /** Each Agent as it resolves, merged with what it extends. */
+  /** Each Agent as it resolves, merged with what it extends and patched by matching Agent Rules. */
   listProgramAgents(
     workspaceId: string,
-    options: LoopScopeOptions = {}
+    options: ProgramAgentListOptions = {}
   ): Effect.Effect<ProgramAgentList, KitmanClientError> {
     return this.request(
       'listProgramAgents',
-      `/workspaces/${segment(workspaceId)}/program-agents${scopeQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/program-agents${programAgentListQuery(options)}`,
       {
         headers: this.headers()
       }
     )
+  }
+
+  /** One Agent as it resolves for an Owner (and optional Loop), with per-field source provenance. */
+  resolvedAgent(
+    workspaceId: string,
+    options: ResolvedAgentOptions
+  ): Effect.Effect<ResolvedProgramAgent, KitmanClientError> {
+    return this.request(
+      'resolvedAgent',
+      `/workspaces/${segment(workspaceId)}/agents/resolved${resolvedAgentQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  /** Dry-run resolves an Agent for an Owner, optional Loop/role, optional Task, and optional Facts without writing anything. */
+  resolveAgent(
+    workspaceId: string,
+    input: AgentResolveRequest
+  ): Effect.Effect<AgentResolveResponse, KitmanClientError> {
+    return this.request('resolveAgent', `/workspaces/${segment(workspaceId)}/agents/resolve`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Per-Agent performance report over `[since, until]` grouped by `by`. */
+  reportAgents(workspaceId: string, options: AgentReportOptions): Effect.Effect<AgentReport, KitmanClientError> {
+    return this.request(
+      'reportAgents',
+      `/workspaces/${segment(workspaceId)}/agents/report${agentReportQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  /** Queries active (unsuperseded) platform Signals grouped by attribution dimensions. */
+  signalsQuery(workspaceId: string, options: SignalsQueryOptions): Effect.Effect<SignalQueryResult, KitmanClientError> {
+    return this.request('signalsQuery', `/workspaces/${segment(workspaceId)}/signals${signalsQueryString(options)}`, {
+      headers: this.headers()
+    })
   }
 
   showRun(runId: string): Effect.Effect<RunShow, KitmanClientError> {
@@ -4575,6 +4901,420 @@ export class KitmanEffectClient {
     })
   }
 
+  listRunnerModels(
+    workspaceId: string,
+    options: RunnerModelsQuery = {}
+  ): Effect.Effect<RunnerModelsList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listRunnerModels', `/workspaces/${segment(workspaceId)}/runners/models${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  listModelProfiles(
+    workspaceId: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfileList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listModelProfiles', `/workspaces/${segment(workspaceId)}/model-profiles${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showModelProfile(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfile, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'showModelProfile',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  createModelProfile(
+    workspaceId: string,
+    input: ModelProfileCreate
+  ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
+    return this.request('createModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateModelProfile(
+    workspaceId: string,
+    name: string,
+    input: ModelProfileUpdate
+  ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
+    return this.request('updateModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteModelProfile(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfileDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'deleteModelProfile',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}${query}`,
+      {
+        method: 'DELETE',
+        headers: this.headers()
+      }
+    )
+  }
+
+  modelProfileHistory(
+    workspaceId: string,
+    name: string,
+    options: ModelProfileQuery = {}
+  ): Effect.Effect<ModelProfileHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'modelProfileHistory',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  restoreModelProfile(
+    workspaceId: string,
+    name: string,
+    input: ModelProfileRestore
+  ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
+    return this.request(
+      'restoreModelProfile',
+      `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}/restore`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  listAgentRules(workspaceId: string, options: AgentRuleQuery = {}): Effect.Effect<AgentRuleList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showAgentRule(
+    workspaceId: string,
+    id: string,
+    options: AgentRuleQuery = {}
+  ): Effect.Effect<AgentRule, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createAgentRule(workspaceId: string, input: AgentRuleCreate): Effect.Effect<AgentRule, KitmanClientError> {
+    return this.request('createAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateAgentRule(
+    workspaceId: string,
+    id: string,
+    input: AgentRuleUpdate
+  ): Effect.Effect<AgentRule, KitmanClientError> {
+    return this.request('updateAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteAgentRule(
+    workspaceId: string,
+    id: string,
+    options: AgentRuleQuery = {}
+  ): Effect.Effect<AgentRuleDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  agentRuleHistory(
+    workspaceId: string,
+    id: string,
+    options: AgentRuleQuery = {}
+  ): Effect.Effect<AgentRuleHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'agentRuleHistory',
+      `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  restoreAgentRule(
+    workspaceId: string,
+    id: string,
+    input: AgentRuleRestore
+  ): Effect.Effect<AgentRule, KitmanClientError> {
+    return this.request('restoreAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}/restore`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Effect.Effect<AgentRuleList, KitmanClientError> {
+    return this.request('reorderAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules/reorder`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listExperiments(
+    workspaceId: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listExperiments', `/workspaces/${segment(workspaceId)}/experiments${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showExperiment(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentShow, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createExperiment(workspaceId: string, input: ExperimentCreate): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('createExperiment', `/workspaces/${segment(workspaceId)}/experiments`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentUpdate
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('updateExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteExperiment(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  experimentHistory(
+    workspaceId: string,
+    id: string,
+    options: ExperimentQuery = {}
+  ): Effect.Effect<ExperimentHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'experimentHistory',
+      `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  startExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentActionInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('startExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/start`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  stopExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentActionInput = {}
+  ): Effect.Effect<Experiment, KitmanClientError> {
+    return this.request('stopExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/stop`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  proposeExperiment(
+    workspaceId: string,
+    id: string,
+    input: ExperimentProposeInput
+  ): Effect.Effect<Proposal, KitmanClientError> {
+    return this.request('proposeExperiment', `/workspaces/${segment(workspaceId)}/experiments/${segment(id)}/propose`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listClassifiers(
+    workspaceId: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<ClassifierList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listClassifiers', `/workspaces/${segment(workspaceId)}/classifiers${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showClassifier(
+    workspaceId: string,
+    name: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<Classifier, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showClassifier', `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createClassifier(workspaceId: string, input: ClassifierCreate): Effect.Effect<Classifier, KitmanClientError> {
+    return this.request('createClassifier', `/workspaces/${segment(workspaceId)}/classifiers`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateClassifier(
+    workspaceId: string,
+    name: string,
+    input: ClassifierUpdate
+  ): Effect.Effect<Classifier, KitmanClientError> {
+    return this.request('updateClassifier', `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}`, {
+      method: 'PATCH',
+      headers: this.headers(),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteClassifier(
+    workspaceId: string,
+    name: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<ClassifierDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'deleteClassifier',
+      `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}${query}`,
+      {
+        method: 'DELETE',
+        headers: this.headers()
+      }
+    )
+  }
+
+  classifierHistory(
+    workspaceId: string,
+    name: string,
+    options: ClassifierQuery = {}
+  ): Effect.Effect<ClassifierHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'classifierHistory',
+      `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  restoreClassifier(
+    workspaceId: string,
+    name: string,
+    input: ClassifierRestore
+  ): Effect.Effect<Classifier, KitmanClientError> {
+    return this.request(
+      'restoreClassifier',
+      `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/restore`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  taskClassifierTags(
+    workspaceId: string,
+    taskId: string
+  ): Effect.Effect<TaskClassifierTagsResponse, KitmanClientError> {
+    return this.request('taskClassifierTags', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/tags`, {
+      headers: this.headers()
+    })
+  }
+
+  correctTaskClassifierTags(
+    workspaceId: string,
+    taskId: string,
+    input: ClassifierCorrectionRequest
+  ): Effect.Effect<ClassifierCorrectionResult, KitmanClientError> {
+    return this.request(
+      'correctTaskClassifierTags',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/tags`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
   listForegroundRunners(teamId: string): Effect.Effect<RunnerList, KitmanClientError> {
     return this.request('listForegroundRunners', `/teams/${segment(teamId)}/foreground-runners`, {
       headers: this.headers()
@@ -4603,6 +5343,13 @@ export class KitmanEffectClient {
 
   requestRunnerUpdate(runnerId: string): Effect.Effect<RunnerUpdateRequested, KitmanClientError> {
     return this.request('requestRunnerUpdate', `/runners/${segment(runnerId)}/update`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  drainRunner(runnerId: string): Effect.Effect<RunnerUpdateRequested, KitmanClientError> {
+    return this.request('drainRunner', `/runners/${segment(runnerId)}/drain`, {
       method: 'POST',
       headers: this.headers()
     })
@@ -4647,6 +5394,15 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Shadow comparison of what `auto` would have started versus what the set numbers started (last 7 days, max 30). */
+  getRunnerRoom(runnerId: string, options: RunnerRoomQuery = {}): Effect.Effect<RunnerRoom, KitmanClientError> {
+    const query = options.days === undefined ? '' : `?${new URLSearchParams({ days: String(options.days) }).toString()}`
+
+    return this.request('getRunnerRoom', `/runners/${segment(runnerId)}/room${query}`, {
+      headers: this.headers()
+    })
+  }
+
   setRunnerDefaultHarness(
     runnerId: string,
     input: RunnerDefaultHarnessInput
@@ -4681,6 +5437,12 @@ export class KitmanEffectClient {
   ): Effect.Effect<RunnerTeamGrantDeleteResult, KitmanClientError> {
     return this.request('removeRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants/${segment(teamId)}`, {
       method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listRunnerEmbedders(runnerId: string): Effect.Effect<RunnerEmbedderStatusList, KitmanClientError> {
+    return this.request('listRunnerEmbedders', `/runners/${segment(runnerId)}/embedders`, {
       headers: this.headers()
     })
   }
@@ -5615,6 +6377,96 @@ export type SetLoopScheduleInput = {
 
 /** A Team's Schedule by its id, which every version of it keeps, and whether it should fire. */
 export type SetScheduleVersionEnabledInput = { readonly scheduleId: string; readonly enabled: boolean }
+
+export type ProgramAgentListOptions = { readonly teamId?: string; readonly loop?: string }
+
+function programAgentListQuery(options: ProgramAgentListOptions): string {
+  const params = new URLSearchParams()
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  const query = params.toString()
+
+  return query === '' ? '' : `?${query}`
+}
+
+export type ResolvedAgentOptions = {
+  readonly teamId?: string
+  readonly agent: string
+  readonly loop?: string
+}
+
+function resolvedAgentQuery(options: ResolvedAgentOptions): string {
+  const params = new URLSearchParams({ agent: options.agent })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  return `?${params.toString()}`
+}
+
+export type SignalsQueryOptions = {
+  readonly signal: readonly SignalName[]
+  readonly teamId?: string
+  readonly agent?: string
+  readonly exact?: boolean
+  readonly loop?: string
+  readonly since: string
+  readonly until?: string
+  readonly by?: readonly SignalGroupDimension[]
+}
+
+function signalsQueryString(options: SignalsQueryOptions): string {
+  const params = new URLSearchParams({
+    signal: options.signal.join(','),
+    since: options.since
+  })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.agent !== undefined) params.set('agent', options.agent)
+
+  if (options.exact !== undefined) params.set('exact', options.exact ? 'true' : 'false')
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  if (options.until !== undefined) params.set('until', options.until)
+
+  if (options.by !== undefined) params.set('by', options.by.join(','))
+
+  return `?${params.toString()}`
+}
+
+export type AgentReportOptions = {
+  readonly teamId?: string
+  readonly agent?: string
+  readonly exact?: boolean
+  readonly loop?: string
+  readonly since: string
+  readonly until?: string
+  readonly by?: readonly AgentReportDimension[]
+}
+
+function agentReportQuery(options: AgentReportOptions): string {
+  const params = new URLSearchParams({ since: options.since })
+
+  if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+  if (options.agent !== undefined) params.set('agent', options.agent)
+
+  if (options.exact !== undefined) params.set('exact', options.exact ? 'true' : 'false')
+
+  if (options.loop !== undefined) params.set('loop', options.loop)
+
+  if (options.until !== undefined) params.set('until', options.until)
+
+  if (options.by !== undefined) params.set('by', options.by.join(','))
+
+  return `?${params.toString()}`
+}
 
 /**
  * One repository's Releases, by its RepoBinding id, those of one tag, full versions only with `prereleases: false`,

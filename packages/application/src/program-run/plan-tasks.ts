@@ -1,5 +1,6 @@
 import {
   approvesSplit,
+  PlannedPaths,
   substantiveCriteria,
   type LaunchOutcome,
   type QuestionSplit,
@@ -28,6 +29,7 @@ import { followUpStepNameRefusal, gateTicketKey } from '@kitman-sh/sdk/loop/inte
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
 import {
@@ -63,6 +65,7 @@ export interface PlanTasksStore {
       readonly acceptanceCriteria: readonly string[]
       readonly promise?: string | undefined
       readonly outOfScope?: readonly string[] | undefined
+      readonly paths?: readonly string[] | undefined
       readonly domain?: WorkDomain | undefined
       readonly blockedBy: readonly string[]
       /** Gives the Task the first Type with this Outcome, else the default. */
@@ -1188,6 +1191,21 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           const held = heldIn(options)
           const actor = { type: 'agent', id: `run:${run.id}` } as const
           const cause = { kind: 'run', runId: run.id } as const
+          const validatedPaths = new Map<string, readonly string[]>()
+
+          for (const ticket of tickets) {
+            if (ticket.paths === undefined) continue
+
+            const decoded = yield* Schema.decodeEffect(PlannedPaths)(ticket.paths).pipe(
+              Effect.mapError(
+                error =>
+                  new ApplicationError('step_refused', `Ticket "${ticket.key}" has invalid paths: ${error.message}`)
+              )
+            )
+
+            if (decoded.length > 0) validatedPaths.set(ticket.key, decoded)
+          }
+
           const gateTicket = tickets.find(ticket => ticket.key === gateTicketKey)
           const blockedByGate = tickets.find(ticket => ticket.blockedBy.includes(gateTicketKey))
 
@@ -1270,6 +1288,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
 
             for (const ticket of missing) {
               const priority = ticket.priority ?? planPriority
+              const plannedPaths = validatedPaths.get(ticket.key)
 
               yield* taskCommands.create({
                 workspaceId: run.workspaceId,
@@ -1279,6 +1298,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 acceptanceCriteria: ticket.acceptanceCriteria,
                 ...(ticket.promise === undefined ? undefined : { promise: ticket.promise }),
                 ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
+                ...(plannedPaths === undefined ? undefined : { plannedPaths }),
                 ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
                 ...(priority === 'none' ? undefined : { priority }),

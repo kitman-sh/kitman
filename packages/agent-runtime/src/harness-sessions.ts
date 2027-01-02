@@ -33,6 +33,8 @@ type Place = {
   readonly worktree: string
   /** The directory the agent cannot replace, around a `home` it can write and the Runner reads outside the sandbox. */
   readonly confinedTo?: string
+  /** When true, resolve an `inConfigDir` database session under `home` (the `vm` config directory). */
+  readonly inConfigDir?: boolean
 }
 
 const projectDirectory = (worktree: string) => worktree.replace(/[^a-zA-Z0-9]/g, '-')
@@ -278,6 +280,29 @@ export const findSession = (
       return newest === undefined
         ? undefined
         : { id: newest.id, name: conversationTranscript, path: newest.path, ...confined }
+    }
+
+    if (location.layout === 'database') {
+      if (location.inConfigDir === true && place.inConfigDir !== true) return undefined
+      const database = `${root}/opencode.db`
+      const fs = yield* FileSystem.FileSystem
+
+      if (!(yield* fs.exists(database))) return undefined
+
+      const store = {
+        database,
+        ...(confined?.confinedTo === undefined ? undefined : { confinedTo: confined.confinedTo })
+      }
+
+      if (place.id !== undefined) return { id: place.id, name: 'opencode.db', path: database, ...confined }
+
+      // OpenCode names its own sessions; read the newest root session for this worktree directly.
+      const session = yield* readOpencode(store, 'newestSession', {
+        worktree: place.worktree,
+        startedAt: 0
+      }).pipe(Effect.orElseSucceed(() => null))
+
+      return session === null ? undefined : { id: session.id, name: 'opencode.db', path: database, ...confined }
     }
 
     if (location.layout === 'per_directory_stamped') {
@@ -837,6 +862,12 @@ export const restoreSession = (
     if (location === undefined) return yield* Effect.die(`${adapter.id} keeps no session to restore`)
 
     if (adapter.session?.conversation !== undefined) return yield* restoreConversation(adapter, place)
+
+    if (location.layout === 'database' && location.inConfigDir === true && place.inConfigDir !== true)
+      return yield* new ConversationNotKept({
+        reason: `${adapter.id} database sessions are only restored in a vm config directory`
+      })
+
     const root = `${place.home}/${location.root}`
     const today = toDate(wallClockMillis()).toISOString().slice(0, 10).replaceAll('-', '/')
 
@@ -844,12 +875,20 @@ export const restoreSession = (
       per_directory: `${root}/${projectDirectory(place.worktree)}`,
       per_directory_stamped: `${root}/${stampedDirectory(place.worktree)}`,
       by_date: `${root}/${today}`,
-      per_conversation: `${root}/${place.session.id}`
+      per_conversation: `${root}/${place.session.id}`,
+      database: root
     }[location.layout]
 
     const path = `${directory}/${place.session.name}`
     // A conversation's transcript is in directories of its own below.
     yield* fs.makeDirectory(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+
+    if (location.layout === 'database') {
+      yield* Effect.ignore(fs.remove(`${path}-wal`, { force: true }))
+      yield* Effect.ignore(fs.remove(`${path}-shm`, { force: true }))
+      yield* Effect.ignore(fs.remove(`${path}-journal`, { force: true }))
+    }
+
     const content = yield* (yield* Compression).decompress(place.session.content)
     yield* fs.writeFile(path, content)
 

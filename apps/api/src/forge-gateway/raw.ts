@@ -1,8 +1,18 @@
+import { ForgeProviderError } from '@kitman/application'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Schema from 'effect/Schema'
 import type { EventKind, ForgeProvider, ForgeVerb, RepoRef } from 'forges'
-import { forgeCall, forgeRead, fullySupported, refusal, requireVerb, unreadable, type ForgeCallError } from './errors'
+import {
+  forgeCall,
+  forgeLabel,
+  forgeRead,
+  fullySupported,
+  refusal,
+  requireVerb,
+  unreadable,
+  type ForgeCallError
+} from './errors'
 import { isGitHubProvider } from './provider'
 
 /**
@@ -12,6 +22,7 @@ import { isGitHubProvider } from './provider'
 export const rawOperations = {
   branchHead: { verb: 'contents.branches', label: 'reading a branch' },
   tagHead: { verb: 'contents.tags', label: 'reading a tag' },
+  listTags: { verb: 'contents.tags', label: 'listing tags' },
   runPipeline: { verb: 'ci.rerunFailed', label: 'running a pipeline again' },
   changeRequestsFrom: { verb: 'threads.list', label: 'listing ChangeRequests by branch' },
   createBranch: { verb: 'contents.commitFiles', label: 'creating a branch at a commit' },
@@ -51,6 +62,8 @@ interface RawTable {
   readonly branchHead: (repo: RepoRef, branch: string) => Raw<string | null>
   /** The commit `tag` points at, an annotated tag dereferenced, or `null` when there is no such tag. */
   readonly tagHead: (repo: RepoRef, tag: string) => Raw<string | null>
+  /** Every tag on the repository mapped to its peeled commit SHA. */
+  readonly listTags: (repo: RepoRef) => Raw<Readonly<Record<string, string>>>
   /** Runs the newest pipeline of `ref` again in full; its commit, or `null` when the ref has no pipeline to run. */
   readonly runPipeline: (repo: RepoRef, ref: string) => Raw<string | null>
   readonly changeRequestsFrom: (repo: RepoRef, source: string, target?: string) => Raw<readonly string[]>
@@ -297,7 +310,23 @@ const GitLabBranch = Schema.Struct({ commit: Schema.Struct({ id: Schema.String }
 
 const GitHubTagRef = Schema.Struct({ object: Schema.Struct({ sha: Schema.String, type: Schema.String }) })
 
-const GitHubAnnotatedTag = Schema.Struct({ object: Schema.Struct({ sha: Schema.String }) })
+const GitHubAnnotatedTag = Schema.Struct({
+  object: Schema.Struct({ sha: Schema.String, type: Schema.String })
+})
+
+const GitHubListedTag = Schema.Struct({ name: Schema.String, commit: Schema.Struct({ sha: Schema.String }) })
+
+const GitLabListedTag = Schema.Struct({ name: Schema.String, commit: Schema.Struct({ id: Schema.String }) })
+
+const GiteaTag = Schema.Struct({
+  name: Schema.String,
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  commit: Schema.optionalKey(Schema.NullOr(Schema.Struct({ sha: Schema.optionalKey(Schema.NullOr(Schema.String)) })))
+})
+
+const GiteaAnnotatedTag = Schema.Struct({
+  object: Schema.Struct({ sha: Schema.String, type: Schema.String })
+})
 
 const GitHubWorkflowRuns = Schema.Struct({
   workflow_runs: Schema.Array(Schema.Struct({ id: Id, head_sha: Schema.String }))
@@ -409,12 +438,14 @@ function transport(provider: ForgeProvider) {
       item: Schema.Decoder<A>,
       path: string,
       query: Record<string, string>,
-      paging: 'per_page' | 'until_empty' = 'per_page'
+      paging: 'per_page' | 'until_empty' = 'per_page',
+      options: { readonly failOnCap?: boolean } = {}
     ) =>
       Effect.gen(function* () {
         const items: A[] = []
+        const maxPages = 1000
 
-        for (let page = 1; page <= 1000; page += 1) {
+        for (let page = 1; page <= maxPages; page += 1) {
           const found = yield* send(operation, 'GET', path, {
             query: { ...query, ...(paging === 'per_page' ? { per_page: '100' } : undefined), page: String(page) }
           }).pipe(Effect.flatMap(decode(operation, Schema.Array(item))))
@@ -422,6 +453,12 @@ function transport(provider: ForgeProvider) {
           items.push(...found)
 
           if (found.length === 0 || (paging === 'per_page' && found.length < 100)) break
+
+          if (page === maxPages && options.failOnCap === true)
+            return yield* new ForgeProviderError(
+              'TAG_LIST_INCOMPLETE',
+              `${forgeLabel(provider.forge)} ${rawOperations[operation].label} exceeded ${maxPages} pages`
+            )
         }
 
         return items
@@ -459,15 +496,37 @@ function githubTable(provider: ForgeProvider): Partial<RawTable> {
       readOrAbsent('branchHead', GitHubBranch, `${path(repo)}/branches/${encodeURIComponent(branch)}`).pipe(
         Effect.map(found => found?.commit.sha ?? null)
       ),
-    tagHead: (repo, tag) =>
-      readOrAbsent('tagHead', GitHubTagRef, `${path(repo)}/git/ref/tags/${encodeURIComponent(tag)}`).pipe(
+    tagHead: (repo, tag) => {
+      const peel = (sha: string, depth: number): Raw<string> =>
+        depth > 5
+          ? Effect.fail(new ForgeProviderError('TAG_UNREADABLE', 'GitHub tag indirection exceeded maximum depth'))
+          : read('tagHead', GitHubAnnotatedTag, 'GET', `${path(repo)}/git/tags/${encodeURIComponent(sha)}`).pipe(
+              Effect.flatMap(annotated => {
+                if (annotated.object.type === 'tag') return peel(annotated.object.sha, depth + 1)
+
+                if (annotated.object.type === 'commit') return Effect.succeed(annotated.object.sha)
+
+                return Effect.fail(
+                  new ForgeProviderError(
+                    'TAG_UNREADABLE',
+                    `GitHub tag object points at unsupported type "${annotated.object.type}"`
+                  )
+                )
+              })
+            )
+
+      return readOrAbsent('tagHead', GitHubTagRef, `${path(repo)}/git/ref/tags/${encodeURIComponent(tag)}`).pipe(
         Effect.flatMap(found =>
           found === null || found.object.type !== 'tag'
             ? Effect.succeed(found?.object.sha ?? null)
-            : read('tagHead', GitHubAnnotatedTag, 'GET', `${path(repo)}/git/tags/${found.object.sha}`).pipe(
-                Effect.map(annotated => annotated.object.sha)
-              )
+            : peel(found.object.sha, 0)
         )
+      )
+    },
+    listTags: repo =>
+      // GitHub's REST `/repos/:owner/:repo/tags` endpoint dereferences annotated tags to `commit.sha`.
+      list('listTags', GitHubListedTag, `${path(repo)}/tags`, {}, 'per_page', { failOnCap: true }).pipe(
+        Effect.map(tags => Object.fromEntries(tags.map(tag => [tag.name, tag.commit.sha] as const)))
       ),
     runPipeline: (repo, ref) =>
       read('runPipeline', GitHubWorkflowRuns, 'GET', `${path(repo)}/actions/runs`, {
@@ -660,6 +719,11 @@ function gitlabTable(provider: ForgeProvider): Partial<RawTable> {
       readOrAbsent('tagHead', GitLabBranch, `${path(repo)}/repository/tags/${encodeURIComponent(tag)}`).pipe(
         Effect.map(found => found?.commit.id ?? null)
       ),
+    listTags: repo =>
+      // GitLab's `commit.id` is always the peeled commit SHA; `target` is the tag object SHA for annotated tags.
+      list('listTags', GitLabListedTag, `${path(repo)}/repository/tags`, {}, 'per_page', { failOnCap: true }).pipe(
+        Effect.map(tags => Object.fromEntries(tags.map(tag => [tag.name, tag.commit.id] as const)))
+      ),
     runPipeline: (repo, ref) =>
       read('runPipeline', GitLabPipeline, 'POST', `${path(repo)}/pipeline`, { body: { ref } }).pipe(
         Effect.map(created => created.sha)
@@ -806,11 +870,55 @@ function giteaTable(provider: ForgeProvider): Partial<RawTable> {
   const { read, readOrAbsent, list } = transport(provider)
   const path = (repo: RepoRef) => `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`
   const branchPath = (branch: string) => branch.split('/').map(encodeURIComponent).join('/')
+  const label = forgeLabel(provider.forge)
+
+  const peelTag = (operation: 'tagHead' | 'listTags', repo: RepoRef, sha: string, depth = 0): Raw<string> =>
+    depth > 5
+      ? Effect.fail(new ForgeProviderError('TAG_UNREADABLE', `${label} tag indirection exceeded maximum depth`))
+      : read(operation, GiteaAnnotatedTag, 'GET', `${path(repo)}/git/tags/${encodeURIComponent(sha)}`).pipe(
+          Effect.flatMap(annotated => {
+            if (annotated.object.type === 'tag') return peelTag(operation, repo, annotated.object.sha, depth + 1)
+
+            if (annotated.object.type === 'commit') return Effect.succeed(annotated.object.sha)
+
+            return Effect.fail(
+              new ForgeProviderError(
+                'TAG_UNREADABLE',
+                `${label} tag object points at unsupported type "${annotated.object.type}"`
+              )
+            )
+          })
+        )
+
+  const resolveTag = (operation: 'tagHead' | 'listTags', repo: RepoRef, tag: typeof GiteaTag.Type): Raw<string> => {
+    const commitSha = tag.commit?.sha
+
+    if (commitSha !== undefined && commitSha !== null && commitSha.length > 0) return Effect.succeed(commitSha)
+
+    if (tag.id !== undefined && tag.id !== null && tag.id.length > 0) return peelTag(operation, repo, tag.id)
+
+    return Effect.fail(
+      new ForgeProviderError('MALFORMED_PROVIDER_RESPONSE', `${label} tag "${tag.name}" is missing its commit SHA`)
+    )
+  }
 
   return {
     branchHead: (repo, branch) =>
       readOrAbsent('branchHead', GiteaBranch, `${path(repo)}/branches/${branchPath(branch)}`).pipe(
         Effect.map(found => found?.commit?.id ?? null)
+      ),
+    tagHead: (repo, tag) =>
+      readOrAbsent('tagHead', GiteaTag, `${path(repo)}/tags/${encodeURIComponent(tag)}`).pipe(
+        Effect.flatMap(found => (found === null ? Effect.succeed(null) : resolveTag('tagHead', repo, found)))
+      ),
+    listTags: repo =>
+      list('listTags', GiteaTag, `${path(repo)}/tags`, {}, 'until_empty', { failOnCap: true }).pipe(
+        Effect.flatMap(tags =>
+          Effect.forEach(tags, tag => Effect.map(resolveTag('listTags', repo, tag), sha => [tag.name, sha] as const), {
+            concurrency: 4
+          })
+        ),
+        Effect.map(entries => Object.fromEntries(entries))
       ),
     // ponytail: Gitea's pull listing has no head filter, so this reads every pull; upstream a filter if it gets slow.
     changeRequestsFrom: (repo, source, target) =>
@@ -870,6 +978,7 @@ export function rawCalls(provider: ForgeProvider) {
   return {
     branchHead: (repo: RepoRef, branch: string) => run('branchHead', branchHead => branchHead(repo, branch)),
     tagHead: (repo: RepoRef, tag: string) => run('tagHead', tagHead => tagHead(repo, tag)),
+    listTags: (repo: RepoRef) => run('listTags', listTags => listTags(repo)),
     runPipeline: (repo: RepoRef, ref: string) => run('runPipeline', start => start(repo, ref)),
     changeRequestsFrom: (repo: RepoRef, source: string, target?: string) =>
       run('changeRequestsFrom', list => list(repo, source, target)),

@@ -27,6 +27,7 @@ import {
   EnvironmentKind,
   EnvironmentLost,
   type EnvironmentNetwork,
+  type EnvironmentPort,
   noNetwork,
   type EnvironmentSpec,
   type EnvironmentState,
@@ -64,16 +65,29 @@ const label = {
   /** The boot of the machine its VM last started in. */
   boot: 'kitman.boot',
   /** The cgroup of the VM it last had: smolvm no longer names the VM once that has ended. */
-  cgroup: 'kitman.cgroup'
+  cgroup: 'kitman.cgroup',
+  /** Set on an agent Environment kept idle between Steps of its Run. */
+  idle: 'kitman.idle'
 } as const
 
-const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
+const Mount = Schema.Struct({
+  source: Schema.String,
+  target: Schema.TemplateLiteral(['/', Schema.String]),
+  readonly: Schema.optionalKey(Schema.Boolean)
+})
+
+const Port = Schema.Struct({
+  host: Schema.Int,
+  guest: Schema.Int,
+  protocol: Schema.optionalKey(Schema.String)
+})
 
 const Machine = Schema.Struct({
   name: Schema.String,
   state: Schema.String,
   labels: Schema.Record(Schema.String, Schema.String),
   mounts: Schema.optionalKey(Schema.Array(Mount)),
+  ports: Schema.optionalKey(Schema.Array(Port)),
   mediationMachineId: Schema.optionalKey(Schema.NullOr(VmId)),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   pid: Schema.optionalKey(Schema.NullOr(Schema.Int)),
@@ -185,7 +199,8 @@ const workLabels = (work: EnvironmentWork) => ({
   [label.run]: work.runId,
   [label.workUnit]: work.workUnitId,
   [label.repoBinding]: work.repoBindingId,
-  [label.kind]: work.kind
+  [label.kind]: work.kind,
+  [label.idle]: 'idle' in work && work.idle === true ? 'true' : undefined
 })
 
 const present = (labels: Readonly<Record<string, string | undefined>>) =>
@@ -203,7 +218,14 @@ const environmentState = (state: string): EnvironmentState => {
 const isKind = Schema.is(EnvironmentKind)
 
 /** The Environment a machine is, or undefined for one Kitman did not make. */
-const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine): Environment | undefined => {
+const environmentOf = ({
+  name,
+  state,
+  labels,
+  memoryMb,
+  mounts = [],
+  ports = []
+}: Machine): Environment | undefined => {
   const runnerId = labels[label.runner]
   const kind = labels[label.kind]
   const runId = labels[label.run]
@@ -212,12 +234,21 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
 
   if (runnerId === undefined || !isKind(kind)) return undefined
 
+  const mappedMounts = mounts.map(({ source, target, readonly }) =>
+    readonly === false ? { source, target, writable: true as const } : { source, target }
+  )
+
+  const mappedPorts: readonly EnvironmentPort[] = ports
+    .filter(({ protocol }) => protocol === undefined || protocol === 'tcp')
+    .map(({ host, guest }) => ({ host, guest }))
+
   const own = {
     id: name,
     runnerId,
     state: environmentState(state),
     ...(memoryMb === undefined || memoryMb === null ? undefined : { memoryMib: memoryMb }),
-    ...(mounts.length === 0 ? undefined : { mounts })
+    ...(mappedMounts.length === 0 ? undefined : { mounts: mappedMounts }),
+    ...(mappedPorts.length === 0 ? undefined : { ports: mappedPorts })
   }
 
   if (kind === 'spare') return { ...own, work: { kind } }
@@ -233,9 +264,11 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
       }
     }
 
+  const isIdle = labels[label.idle] === 'true'
+
   return runId === undefined || workUnitId === undefined
     ? undefined
-    : { ...own, work: { kind, runId, workUnitId, repoBindingId } }
+    : { ...own, work: { kind, runId, workUnitId, repoBindingId, ...(isIdle ? { idle: true as const } : undefined) } }
 }
 
 /** What smolvm says when the image is at fault, rather than the network, the registry's service or the machine. */
@@ -580,7 +613,13 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       Effect.gen(function* () {
         yield* Effect.sleep(wait)
         const operation = 'follow a command'
-        const { stdoutB64, stderr } = yield* execute(command.environment, operation, readCommand(command.id, offset))
+
+        const { stdoutB64, stderr } = yield* execute(
+          command.environment,
+          operation,
+          readCommand(command.id, offset, command.user)
+        )
+
         const progress = commandProgress(stderr)
 
         if (progress === undefined)
@@ -672,7 +711,11 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       ...mediatedNetwork,
       // Docker cannot use overlayfs on the VM's root, which is one.
       diskVolumes: ['/var/lib/docker'],
-      mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+      mounts: (spec.mounts ?? []).map(({ source, target, writable }) => ({
+        source,
+        target,
+        readonly: writable !== true
+      })),
       env: spec.env ?? {}
     }).pipe(
       Effect.map((environment): Environment =>
@@ -770,7 +813,12 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         const id = SecureRandom.uuidV4Unsafe()
         yield* execute(environment, 'run a command', startCommand(id, spec))
 
-        return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
+        return {
+          environment,
+          id,
+          ...(spec.name === undefined ? undefined : { name: spec.name }),
+          ...(spec.user === undefined ? undefined : { user: spec.user })
+        }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
     noted: environment =>
@@ -847,6 +895,16 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
           ...(secrets === undefined ? undefined : { secrets }),
           work
         }))
+      ),
+    setPorts: (environment, ports) =>
+      Effect.asVoid(
+        ask(environment, 'set the ports of an Environment', {
+          method: 'PUT',
+          path: `${machinePath(environment)}/ports`,
+          body: jsonBody({
+            ports: ports.map(({ host, guest }) => ({ host, guest, protocol: 'tcp' }))
+          })
+        })
       ),
     setSecrets: (environment, secrets) =>
       holdingPolicyOf(

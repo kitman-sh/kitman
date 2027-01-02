@@ -148,19 +148,34 @@ describe('Code Mode MCP primitives', () => {
       const result = yield* host.execute({
         code: `const found = await kitman.docs.search({ query: 'override an agent harness for a team', limit: 3 });
         const section = await kitman.docs.read({ path: found.items[0].path });
-        return { top: found.items[0], count: found.items.length, title: section.title, hasExample: section.text.includes("extends: 'reviewer'") };`
+        const layers = await kitman.docs.read({ path: found.items[1].path });
+        return {
+          top: found.items[0],
+          second: found.items[1],
+          count: found.items.length,
+          title: section.title,
+          hasProfileExample: section.text.includes('kitman profile set opus'),
+          hasLayersExample: layers.text.includes("extends: 'reviewer'")
+        };`
       })
 
       expect(result.value).toMatchObject({
         top: {
+          title: 'Override › Model Profiles',
+          path: 'choose-and-measure-models/override#model-profiles',
+          link: 'https://kitman.sh/docs/choose-and-measure-models/override#model-profiles',
+          excerpt: expect.any(String)
+        },
+        second: {
           title: 'Loop Operations Guide › Agents and effort',
           path: 'loop-operations#agents-and-effort',
           link: 'https://kitman.sh/docs/loop-operations#agents-and-effort',
           excerpt: expect.any(String)
         },
         count: 3,
-        title: 'Loop Operations Guide › Agents and effort',
-        hasExample: true
+        title: 'Override › Model Profiles',
+        hasProfileExample: true,
+        hasLayersExample: true
       })
       expect(result.metadata.operations).toEqual([])
     }).pipe(Effect.provide(McpPlatformLive))

@@ -24,6 +24,7 @@ const memoryRow = (scopeType: string, scopeId: string, status: string = 'accepte
   createdByActorType: 'human',
   createdByActorId: 'user-1',
   approvedByUserId: 'user-1',
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(1)
 })

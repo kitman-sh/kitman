@@ -22,20 +22,23 @@ const workLeft = ({ leadTimes, openTasks }: MissionStanding) => {
   return leadTime === undefined ? undefined : openTasks * leadTime
 }
 
-const parkedWords = (parked: MissionStanding['parked']) => {
-  const more = parked.length - namedTasks
+const taskListWords = (tasks: readonly { readonly key: string }[]) => {
+  const more = tasks.length - namedTasks
 
-  return `${parked
+  return `${tasks
     .slice(0, namedTasks)
     .map(task => task.key)
     .join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
+export const needingPersonReason = (needingPerson: readonly { readonly key: string }[]) =>
+  `${taskListWords(needingPerson)} ${needingPerson.length === 1 ? 'needs a person: its' : 'need a person: their'} Kitman Feedback could not be delivered`
+
 export type ComputedHealth = { readonly health: MissionHealth; readonly reason: string }
 
 /** The Mission's health as it was read, and why. */
 export const healthOf = (standing: MissionStanding): ComputedHealth => {
-  const { targetDate, parked, openTasks } = standing
+  const { targetDate, parked, needingPerson = [], openTasks } = standing
   const at = timeOf(standing.at)
   const deadline = deadlineOf(standing)
   const left = workLeft(standing)
@@ -43,7 +46,9 @@ export const healthOf = (standing: MissionStanding): ComputedHealth => {
   if (deadline !== undefined && at >= deadline)
     return { health: 'off_track', reason: `its target date ${targetDate} passed before it was completed` }
 
-  if (parked.length > 0) return { health: 'at_risk', reason: `the PM parked ${parkedWords(parked)}` }
+  if (needingPerson.length > 0) return { health: 'at_risk', reason: needingPersonReason(needingPerson) }
+
+  if (parked.length > 0) return { health: 'at_risk', reason: `the PM parked ${taskListWords(parked)}` }
 
   if (deadline !== undefined && left !== undefined) {
     const forecast = `${openTasks} open ${openTasks === 1 ? 'Task' : 'Tasks'} at the median lead time finish on ${dayOf(at + left)}`
@@ -90,7 +95,7 @@ export const deadlineRiskOf = (standing: MissionStanding): DeadlineRisk | undefi
 
   return {
     targetDate,
-    reason: healthOf({ ...standing, parked: [] }).reason,
+    reason: healthOf({ ...standing, parked: [], needingPerson: [] }).reason,
     passed,
     openTasks,
     fitting: passed ? 0 : Math.ceil(((deadline - at) * openTasks) / left) - 1,

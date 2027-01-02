@@ -21,7 +21,74 @@ const timestampText = (oid: number): PgTypes.Codec<string | Date> => ({
   encode: value => PgTypes.encode(value instanceof Date ? value : DateTime.toDateUtc(DateTime.makeUnsafe(value)), oid)
 })
 
-/** Client codec registry that keeps timestamp columns as ISO strings. */
+const tsvectorOid = 3614
+
+const tsvectorWeights = ['', 'C', 'B', 'A'] as const
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+const utf8Encoder = new TextEncoder()
+
+/** Decodes PostgreSQL's binary `tsvector` wire format (`tsvectorsend`) into its text representation. */
+const decodeTsvector = (bytes: Uint8Array): Result.Result<string, PgTypes.CodecError> => {
+  if (bytes.byteLength < 4) return Result.fail(new PgTypes.CodecError({ message: 'Truncated PostgreSQL tsvector.' }))
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = view.getUint32(0, false)
+  let offset = 4
+  const entries: string[] = []
+
+  for (let index = 0; index < count; index += 1) {
+    const end = bytes.indexOf(0, offset)
+
+    if (end === -1 || end + 3 > bytes.byteLength) {
+      return Result.fail(new PgTypes.CodecError({ message: 'Malformed PostgreSQL tsvector entry.' }))
+    }
+
+    let lexeme: string
+
+    try {
+      lexeme = utf8Decoder.decode(bytes.subarray(offset, end))
+    } catch {
+      return Result.fail(new PgTypes.CodecError({ message: 'Invalid UTF-8 in PostgreSQL tsvector lexeme.' }))
+    }
+
+    offset = end + 1
+    const positionCount = view.getUint16(offset, false)
+    offset += 2
+
+    if (offset + positionCount * 2 > bytes.byteLength) {
+      return Result.fail(new PgTypes.CodecError({ message: 'Truncated PostgreSQL tsvector positions.' }))
+    }
+
+    const quoted = `'${lexeme.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`
+
+    if (positionCount === 0) {
+      entries.push(quoted)
+      continue
+    }
+
+    const positions: string[] = []
+
+    for (let posIndex = 0; posIndex < positionCount; posIndex += 1) {
+      const word = view.getUint16(offset, false)
+      offset += 2
+      const weight = tsvectorWeights[(word >> 14) & 3] ?? ''
+      positions.push(`${word & 0x3fff}${weight}`)
+    }
+
+    entries.push(`${quoted}:${positions.join(',')}`)
+  }
+
+  return Result.succeed(entries.join(' '))
+}
+
+const tsvectorCodec: PgTypes.Codec<string> = {
+  decode: decodeTsvector,
+  encode: value => Result.succeed(utf8Encoder.encode(value))
+}
+
+/** Client codec registry that keeps timestamp columns as ISO strings and decodes binary `tsvector` values. */
 export const kitmanPgTypes: PgTypes.Registry = PgTypes.makeRegistry()
 
 kitmanPgTypes.register(PgTypes.OID.timestamp, timestampText(PgTypes.OID.timestamp), {
@@ -31,6 +98,8 @@ kitmanPgTypes.register(PgTypes.OID.timestamp, timestampText(PgTypes.OID.timestam
 kitmanPgTypes.register(PgTypes.OID.timestamptz, timestampText(PgTypes.OID.timestamptz), {
   arrayOid: PgTypes.OID.timestamptzArray
 })
+
+kitmanPgTypes.register(tsvectorOid, tsvectorCodec)
 
 const victimReasons: ReadonlySet<unknown> = new Set(['DeadlockError', 'SerializationError'])
 
@@ -227,6 +296,8 @@ const startupParameters = { jit: 'off' }
 
 export const defaultPgMaxConnections = 10
 
+export const defaultPgAcquireTimeoutMs = 5_000
+
 export const defaultPgStatementTimeoutMs = 15_000
 
 export const defaultPgLockTimeoutMs = 5_000
@@ -275,6 +346,7 @@ export const kitmanPgClientLayer = (options: KitmanPgClientOptions) => {
     Effect.map(
       PgClient.make({
         ...poolOptions,
+        acquireTimeout: poolOptions.acquireTimeout ?? defaultPgAcquireTimeoutMs,
         maxConnections: maxConnections ?? defaultPgMaxConnections,
         startupParameters: kitmanPgStartupParameters({
           statementTimeoutMs,

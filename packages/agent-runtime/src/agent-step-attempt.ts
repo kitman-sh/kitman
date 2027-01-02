@@ -1,7 +1,9 @@
 import {
+  claudeSubscriptionVariable,
   withoutBlockedHosts,
   type AgentSandboxPolicy,
   type BlockedPolicies,
+  type HarnessWayIn,
   type RunnerExecutionBackend,
   type RunnerStepAttempt,
   type StepBrief
@@ -93,6 +95,8 @@ export type AgentStepLaunch = {
   readonly secretDestinations?: Readonly<Record<string, SecretDestination>>
   /** Where the Harness's machine has the subscription login it runs on, which `kitman mcp` keeps out of what it sends. */
   readonly loginFile?: string
+  /** How the Harness signs in to `vm`: a subscription login is mounted rather than replaced by the Runner's key. */
+  readonly wayIn?: HarnessWayIn
   /** What is blocked for the Step, which its launch takes away from the Harness. */
   readonly policies?: BlockedPolicies
   /** A setup archive the brief's `kits` names, by digest, as Kitman stores it. */
@@ -114,6 +118,9 @@ export const firstMessage = (agent: AgentStepLaunch, worktree: string, systemBri
   }
 
   const notes = (agent.session?.notes ?? []).map(note => `\n\n${note}`).join('')
+
+  if (agent.session?.parkedIn?.isWorking === true)
+    return `Your last session stopped while Kitman's Runner restarted. Your conversation, your workspace and its machine are as you left them; only the programs of your last turn were stopped. Continue where you left off; read the brief again with step_brief if you need it.${notes}`
 
   if (agent.session?.parkedIn !== undefined)
     return `Kitman paused this Step while it waited for an answer from a person. Your conversation, your workspace and its machine are as you left them; only the programs of your last turn were stopped. Continue where you left off; read the brief again with step_brief if you need it.${notes}`
@@ -145,7 +152,9 @@ export type HerdrLoopStepExecutionResult =
   | { readonly status: 'settled' }
   | { readonly status: 'blocked'; readonly summary: string }
   | { readonly status: 'failed'; readonly summary: string; readonly reason?: string }
-  | { readonly status: 'canceled' | 'unreported'; readonly reason: string }
+  | { readonly status: 'canceled'; readonly reason: string }
+  /** `outOfMemoryMib` is the memory its Environment had, when it was lost for want of more. */
+  | { readonly status: 'unreported'; readonly reason: string; readonly outOfMemoryMib?: number }
 
 export const failed = (reason: string, summary: string) => ({ status: 'failed', reason, summary }) as const
 
@@ -186,18 +195,28 @@ export const stepSandboxPolicy = (input: {
   readonly environment: Readonly<Record<string, string>>
   /** Hosts the Step's Kits' remote MCP servers live on. */
   readonly hosts?: readonly string[]
+  /** When true, the workspace is omitted from `readAllowedPaths` and `writablePaths`, and `network: 'open'` is refused. */
+  readonly toolless?: boolean
 }): AgentSandboxPolicy => ({
   ...input.policy,
   network:
-    input.policy.network === 'open'
+    input.policy.network === 'open' && input.toolless !== true
       ? 'open'
       : {
           hosts: withoutBlockedHosts(
-            [...new Set([...input.policy.network.hosts, ...(input.hosts ?? [])])],
+            [
+              ...new Set([
+                ...(input.policy.network === 'open' ? [] : input.policy.network.hosts),
+                ...(input.hosts ?? [])
+              ])
+            ],
             input.policy.blockedHosts
           )
         },
-  writablePaths: [...input.policy.writablePaths, input.workspace, input.configDir],
+  writablePaths:
+    input.toolless === true
+      ? [...input.policy.writablePaths, input.configDir]
+      : [...input.policy.writablePaths, input.workspace, input.configDir],
   readDeniedPaths: [
     ...input.policy.readDeniedPaths,
     ...HarnessAdapters.filter(other => other.id !== input.adapter.id).flatMap(other => other.auth),
@@ -218,7 +237,7 @@ export const stepSandboxPolicy = (input: {
   readAllowedPaths: [
     ...input.policy.readAllowedPaths,
     ...(input.launch?.globalConfig === undefined ? (input.adapter.loginFiles ?? []) : []),
-    input.workspace,
+    ...(input.toolless === true ? [] : [input.workspace]),
     input.configDir
   ],
   environment: {
@@ -232,6 +251,52 @@ export const stepSandboxPolicy = (input: {
 
 /** The StepAttempt's own temp directory, in its config directory so it goes with the attempt. */
 export const attemptTempDirectory = (configDir: string) => `${configDir}/tmp`
+
+/** Filename inside the Step's config directory for the Claude Code status line helper script. */
+export const claudeStatusLineScriptName = '.kitman-statusline.sh'
+
+/** Filename inside the Step's config directory where the status line helper keeps the latest input JSON. */
+export const claudeRateLimitsFileName = '.kitman-rate-limits.json'
+
+/** POSIX shell command keeping the latest Claude Code status line JSON in the Step's own config directory. */
+export const claudeStatusLineScript = [
+  'umask 077',
+  `out="$(dirname "$0")/${claudeRateLimitsFileName}"`,
+  'tmp="${out}.$$"',
+  'cat > "$tmp" && mv "$tmp" "$out"',
+  ''
+].join('\n')
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+/** Whether a Claude Code Step runs on a subscription (where Claude Code sends `rate_limits` to its status line). */
+export const usesClaudeSubscription = (agent: Pick<AgentStepLaunch, 'wayIn' | 'secrets'>): boolean =>
+  agent.wayIn === 'subscription' || (agent.secrets !== undefined && claudeSubscriptionVariable in agent.secrets)
+
+export const withClaudeStatusLine = (launch: HarnessLaunch, configDir: string): HarnessLaunch => {
+  const scriptPath = `${configDir}/${claudeStatusLineScriptName}`
+  const statusLine = { type: 'command', command: `sh ${shellQuote(scriptPath)}` }
+  const args = [...launch.args]
+  const settingsIndex = args.indexOf('--settings')
+
+  if (settingsIndex >= 0 && settingsIndex + 1 < args.length) {
+    const existing = Option.getOrUndefined(decodeJsonStringOption(args[settingsIndex + 1] ?? ''))
+
+    if (!RuntimeType.isJsonObject(existing)) return launch
+
+    args[settingsIndex + 1] = encodeUnknownJsonStringSync(
+      Object.fromEntries([...Object.entries(existing), ['statusLine', statusLine]])
+    )
+  } else {
+    args.push('--settings', encodeUnknownJsonStringSync({ statusLine }))
+  }
+
+  return {
+    ...launch,
+    args,
+    files: [...launch.files, { path: scriptPath, content: claudeStatusLineScript }]
+  }
+}
 
 export type PreparedHarness = {
   readonly adapter: HarnessAdapter
@@ -347,6 +412,9 @@ export const prepareHarness = (input: {
           })
     })
 
+    const configuredLaunch =
+      adapter.id === 'claude' && usesClaudeSubscription(input.agent) ? withClaudeStatusLine(launch, configDir) : launch
+
     const reachable = yield* Effect.exit(input.agent.preflight(mcp))
 
     if (Exit.isFailure(reachable))
@@ -357,7 +425,7 @@ export const prepareHarness = (input: {
 
     return {
       adapter,
-      launch,
+      launch: configuredLaunch,
       mcp,
       configDir,
       ...(kitSetup === undefined ? undefined : { kitSetup })

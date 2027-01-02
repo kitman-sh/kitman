@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import type { AgentCapability, AgentEffort } from '@kitman/core'
+import type { AgentCapability, AgentEffort, HarnessWayIn } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
 import { claudeSubscriptionVariable } from './env'
 import { tomlInline, type MaterializedKitSetup } from './kit-setup-materializer'
@@ -57,8 +57,13 @@ export type HarnessAdapter = {
   /**
    * The owner's subscription token, which only its own harness may use: a Step outside docker gets `variable` from the
    * Runner's environment unchanged, where none of its other `loginSecrets` is set, and srt opens no TLS to `hosts`.
+   * In `vm`, `vmHosts` are the only provider hosts Egress allows for a subscription Step (none decrypted).
    */
-  readonly subscription?: { readonly variable: string; readonly hosts: readonly string[] }
+  readonly subscription?: {
+    readonly variable: string
+    readonly hosts: readonly string[]
+    readonly vmHosts?: readonly string[]
+  }
   /** The operator's login files that no sandboxed Step may read. */
   readonly deniedLoginFiles?: readonly string[]
   /** The model providers it reaches, which a sandboxed Step's network allows. */
@@ -85,11 +90,17 @@ export type HarnessAdapter = {
   readonly effortArgs?: readonly string[]
   /** Models for which `effortArgs` must be omitted because the harness rejects `--effort` for them. */
   readonly effortUnsupportedModels?: readonly string[]
+  /** Pattern matching models for which `effortArgs` must be omitted because the harness rejects `--effort` for them. */
+  readonly effortUnsupportedModelPattern?: RegExp
   readonly autoPermissionArgs: readonly string[]
   /** Variables every launch sets. */
   readonly env?: Readonly<Record<string, string>>
   /** Arguments every launch passes, a resumed one too. */
   readonly requiredArgs?: readonly string[]
+  /** Arguments appended only in `vm`, after the adapter's normal launch arguments. */
+  readonly vmArgs?: readonly string[]
+  /** Arguments appended in `vm` when signing in with a subscription login instead of `vmArgs`. */
+  readonly vmSubscriptionArgs?: readonly string[]
   /** A flag passed where the binary's `--help` lists it. It is read at launch, so inside a sandbox it is the sandbox's binary. */
   readonly flagWhereListed?: string
   /** A setting added last to a comma-separated variable at launch, where it wins over the operator's own before it. */
@@ -174,7 +185,7 @@ export type HarnessAdapter = {
      */
     readonly location: {
       readonly root: string
-      readonly layout: 'per_directory' | 'by_date' | 'per_directory_stamped' | 'per_conversation'
+      readonly layout: 'per_directory' | 'by_date' | 'per_directory_stamped' | 'per_conversation' | 'database'
       readonly inConfigDir?: true
       /** Subagents write to `<id>/subagents/` beside the session file. */
       readonly subagentFiles?: true
@@ -326,7 +337,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', claudeSubscriptionVariable],
     subscription: {
       variable: claudeSubscriptionVariable,
-      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com']
+      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com'],
+      vmHosts: ['api.anthropic.com', 'platform.claude.com']
     },
     deniedLoginFiles: ['~/.claude/.credentials.json'],
     providerHosts: anthropicHosts,
@@ -433,6 +445,25 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     autoPermissionArgs: ['--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust'],
     // Without it, codex runs commands in a shared background server, outside its terminal and so outside the sandbox.
     requiredArgs: ['--no-daemon'],
+    // In `vm`, Codex authenticates with the Runner's OPENAI_API_KEY placeholder via a custom provider
+    // (the built-in `openai` provider ignores OPENAI_API_KEY and rejects overrides) and disables WebSockets
+    // because Kitman's proxy carries only HTTP/HTTPS.
+    vmArgs: [
+      '-c',
+      'model_provider="kitman"',
+      '-c',
+      'model_providers.kitman.name="OpenAI"',
+      '-c',
+      'model_providers.kitman.base_url="https://api.openai.com/v1"',
+      '-c',
+      'model_providers.kitman.env_key="OPENAI_API_KEY"',
+      '-c',
+      'model_providers.kitman.wire_api="responses"',
+      '-c',
+      'model_providers.kitman.supports_websockets=false'
+    ],
+    // With a ChatGPT login in `vm`, Codex uses its built-in `openai` provider and reads `~/.codex/auth.json`.
+    vmSubscriptionArgs: ['-c', 'cli_auth_credentials_store="file"'],
     // https://learn.chatgpt.com/docs/config-file/config-reference
     webSearchOff: { args: ['-c', 'web_search="disabled"'] },
     // A login in the OS keyring could be another than the `auth.json` whose key Kitman read.
@@ -483,6 +514,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // the skills pi would find itself, such as `~/.agents/skills`. Skills passed to `--skill` still load.
     autoPermissionArgs: ['--no-approve'],
     requiredArgs: ['--no-skills'],
+    // In `vm`, `--offline` keeps Pi from making startup network requests for model catalogs.
+    vmArgs: ['--offline'],
     // pi's docs: an `mcp__` entry in `--tools` drops every other tool, and `-ne -e builtin:mcp` keeps only pi's own
     // MCP support.
     toolless: { args: ['--tools', 'mcp__kitman__*', '--no-extensions', '-e', 'builtin:mcp'] },
@@ -533,6 +566,9 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       'generativelanguage.googleapis.com',
       'openrouter.ai',
       'opencode.ai',
+      // OpenCode 2.6.7 fetches its built-in model catalog from models.opencode.ai; custom providers that list their
+      // models work without it. providerKeyHosts never includes this host, so API keys are never sent there.
+      'models.opencode.ai',
       'models.dev'
     ],
     // By OpenCode's provider ids, from models.dev. A login for a provider not listed here is left out of a Step.
@@ -562,6 +598,10 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // https://opencode.ai/config.json: McpLocalConfig.timeout, which also bounds its tool calls.
     mcpToolTimeout: { kind: 'server_field', field: 'timeout', unit: 'ms' },
     sessionDatabase: '.local/share/opencode/opencode.db',
+    session: {
+      location: { root: 'data/opencode', layout: 'database', inConfigDir: true },
+      resume: ['--session', '{session}']
+    },
     // srt's default TMPDIR is a directory OpenCode cannot create.
     tempDirectoryVariable: 'CLAUDE_CODE_TMPDIR',
     sandboxHome: {
@@ -584,6 +624,9 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     effortArgs: ['--effort', '{effort}'],
     // Orchestrator takes its planner's and executor's effort from its settings.
     effortUnsupportedModels: ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
+    // agy 1.6.6 rejects --model <model>-<effort> combined with --effort <effort>
+    // (e.g., --model gemini-4-neon-low conflicts with --effort=medium).
+    effortUnsupportedModelPattern: /-(?:low|medium|high|xhigh)$/,
     autoPermissionArgs: ['--dangerously-skip-permissions'],
     // Every request sends the whole context again, so compacting at 160K keeps a Step of a hundred requests from sending
     // 300K with each.
@@ -751,6 +794,8 @@ export type HarnessLaunch = {
   /** What `sandboxedLaunch` adds. */
   readonly sandboxed?: {
     readonly env: Readonly<Record<string, string>>
+    readonly vmArgs?: readonly string[]
+    readonly vmSubscriptionArgs?: readonly string[]
     readonly login?: RenewedLogin
     readonly homeDirectory?: string
     readonly globalConfig?: GlobalConfigCopy
@@ -822,11 +867,12 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
       ? launch
       : { ...launch, env: { ...launch.env, [input.adapter.tempDirectoryVariable]: `${input.configDir}/tmp` } }
 
-  const effort =
-    input.effort !== undefined &&
-    (input.model === undefined || input.adapter.effortUnsupportedModels?.includes(input.model) !== true)
-      ? input.effort
-      : undefined
+  const effortUnsupported =
+    input.model !== undefined &&
+    (input.adapter.effortUnsupportedModels?.includes(input.model) === true ||
+      input.adapter.effortUnsupportedModelPattern?.test(input.model) === true)
+
+  const effort = input.effort !== undefined && !effortUnsupported ? input.effort : undefined
 
   const effortful =
     effort === undefined || input.adapter.effortArgs === undefined
@@ -842,7 +888,10 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
       input,
       settingsLaunch(
         input,
-        ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, pluginsRootLaunch(input, effortful))))
+        ownHomeLaunch(
+          input,
+          globalConfigLaunch(input, sandboxHomeLaunch(input, vmArgsLaunch(input, pluginsRootLaunch(input, effortful))))
+        )
       )
     )
   )
@@ -915,15 +964,33 @@ function ownHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch
  * The launch as a sandbox runs it. Only srt carries the operator's files, so only it moves the global config to its
  * copy; the HOME of a container or VM is attempt-local, so its harness keeps its config there.
  */
-export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker' | 'vm'): HarnessLaunch => {
+export const sandboxedLaunch = (
+  launch: HarnessLaunch,
+  backend: 'srt' | 'docker' | 'vm',
+  options?: { readonly wayIn?: HarnessWayIn }
+): HarnessLaunch => {
   const sandboxed = launch.sandboxed
 
   if (sandboxed === undefined) return launch
   const srt = backend === 'srt'
   const config = srt ? sandboxed.globalConfig : undefined
 
+  const vmArgs =
+    backend === 'vm' ? (options?.wayIn === 'subscription' ? sandboxed.vmSubscriptionArgs : sandboxed.vmArgs) : undefined
+
+  if (
+    vmArgs === undefined &&
+    Object.keys(sandboxed.env).length === 0 &&
+    sandboxed.login === undefined &&
+    sandboxed.homeDirectory === undefined &&
+    config === undefined &&
+    !(srt && sandboxed.configHome !== undefined)
+  )
+    return launch
+
   return {
     ...launch,
+    ...(vmArgs === undefined ? undefined : { args: [...launch.args, ...vmArgs] }),
     env: {
       ...launch.env,
       ...sandboxed.env,
@@ -933,6 +1000,26 @@ export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker'
     ...(sandboxed.login === undefined ? undefined : { renewedLogin: sandboxed.login }),
     ...(sandboxed.homeDirectory === undefined ? undefined : { homeDirectory: sandboxed.homeDirectory }),
     ...(config === undefined ? undefined : { globalConfig: config })
+  }
+}
+
+function vmArgsLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const { vmArgs, vmSubscriptionArgs } = input.adapter
+
+  if (
+    (vmArgs === undefined || vmArgs.length === 0) &&
+    (vmSubscriptionArgs === undefined || vmSubscriptionArgs.length === 0)
+  )
+    return launch
+
+  return {
+    ...launch,
+    sandboxed: {
+      env: {},
+      ...launch.sandboxed,
+      ...(vmArgs === undefined || vmArgs.length === 0 ? undefined : { vmArgs }),
+      ...(vmSubscriptionArgs === undefined || vmSubscriptionArgs.length === 0 ? undefined : { vmSubscriptionArgs })
+    }
   }
 }
 

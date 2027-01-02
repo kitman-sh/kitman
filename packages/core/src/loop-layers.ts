@@ -66,6 +66,8 @@ export type AgentFields = {
   readonly sandbox?: 'docker'
   /** Switches web search off for its Steps; one that extends it cannot switch it on again. */
   readonly webSearch?: PolicyValue
+  /** Runs its Steps with no tools other than Kitman's, no write access to the package cache, and Kitman + provider hosts only. */
+  readonly toolless?: boolean
 }
 
 export type AgentListing = AgentFields & {
@@ -73,11 +75,52 @@ export type AgentListing = AgentFields & {
   readonly extends?: string
   /** The Kit that declares it. */
   readonly kit?: string
+  /** The Kit version id that declares it. */
+  readonly kitVersion?: string
 }
 
 export type ResolvedAgent = AgentFields & { readonly id: string }
 
 export type AgentFieldLayers = { readonly [field in keyof AgentFields]?: LoopLayer }
+
+/** The Agent entry and Kit version that declared a field. */
+export type AgentOrigin = {
+  readonly id: string
+  readonly layer: LoopLayer
+  readonly kit?: string
+  readonly kitVersion?: string
+}
+
+export type AgentFieldOrigins = { readonly [field in keyof AgentFields]?: AgentOrigin }
+
+export type ResolvedAgentWithProvenance = {
+  readonly layer: LoopLayer
+  readonly agent: ResolvedAgent
+  readonly fieldLayers: AgentFieldLayers
+  readonly fieldOrigins: AgentFieldOrigins
+  /** Agent ids running from the resolved Agent to its root Agent in the extends chain. */
+  readonly extendsChain: readonly string[]
+  /** Origin of the resolved leaf Agent entry itself. */
+  readonly origin: AgentOrigin
+}
+
+/**
+ * Matches an Agent against an Agent id using agent-family semantics (shared by `agents.report` and Agent Rules):
+ * matches when `agent.id === target`, or (unless `exact`) when `agent.extendsChain` includes `target`.
+ */
+export const matchesAgentFamily = (
+  agent: { readonly id: string; readonly extendsChain: readonly string[] },
+  target: string | undefined,
+  exact = false
+): boolean => {
+  if (target === undefined) return true
+
+  if (agent.id === target) return true
+
+  if (exact) return false
+
+  return agent.extendsChain.includes(target)
+}
 
 /** A choice from a launch's or an Agent's own fields, naming only what they name. */
 const ownChoice = (fields: AgentChoice): AgentChoice => ({
@@ -112,32 +155,155 @@ export const choiceLaunch = (choice: AgentChoice) => ({
     : { effortIgnored: true as const })
 })
 
+const matchOpeningFence = (line: string): { readonly char: '`' | '~'; readonly length: number } | undefined => {
+  const normalized = line.endsWith('\r') ? line.slice(0, -1) : line
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(normalized)
+
+  if (match === null) return undefined
+  const fence = match[1] ?? ''
+  const info = match[2] ?? ''
+  const char = fence[0] === '~' ? '~' : '`'
+
+  if (char === '`' && info.includes('`')) return undefined
+
+  return { char, length: fence.length }
+}
+
+const isClosingFence = (line: string, opening: { readonly char: '`' | '~'; readonly length: number }): boolean => {
+  const normalized = line.endsWith('\r') ? line.slice(0, -1) : line
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(normalized)
+
+  if (match === null) return false
+  const fence = match[1] ?? ''
+
+  return fence[0] === opening.char && fence.length >= opening.length
+}
+
 const instructionSections = (instructions: string) => {
-  const sections = instructions.split(/^(?=## )/m)
-  const preamble = sections[0]?.startsWith('## ') === true ? '' : (sections.shift() ?? '')
+  const lines = instructions.split('\n')
+  const blocks: string[][] = []
+  let current: string[] = []
+  let fence: { readonly char: '`' | '~'; readonly length: number } | undefined
+
+  for (const line of lines) {
+    if (fence !== undefined) {
+      if (isClosingFence(line, fence)) fence = undefined
+      current.push(line)
+      continue
+    }
+
+    const opening = matchOpeningFence(line)
+
+    if (opening !== undefined) {
+      fence = opening
+      current.push(line)
+      continue
+    }
+
+    if (line.startsWith('## ') && current.length > 0) {
+      blocks.push(current)
+      current = [line]
+      continue
+    }
+
+    current.push(line)
+  }
+
+  if (current.length > 0) blocks.push(current)
+
+  const rawBlocks = blocks.map(block => block.join('\n'))
+  const preamble = rawBlocks[0]?.startsWith('## ') === true ? '' : (rawBlocks.shift() ?? '')
 
   return {
     preamble: preamble.trim(),
-    sections: sections.map(section => ({
+    sections: rawBlocks.map(section => ({
       heading: section.split('\n', 1)[0]?.trim() ?? '',
       text: section.trim()
     }))
   }
 }
 
+export type InstructionMergeMode = 'replace' | 'append'
+
+const appendSectionText = (existing: string, incoming: string): string => {
+  const heading = existing.split('\n', 1)[0]?.trim() ?? ''
+  const existingBody = existing.slice(heading.length).trim()
+  const incomingHeading = incoming.split('\n', 1)[0]?.trim() ?? ''
+  const incomingBody = incoming.slice(incomingHeading.length).trim()
+
+  if (incomingBody === '') return existing
+  const body = [existingBody, incomingBody].filter(part => part !== '').join('\n\n')
+
+  return body === '' ? heading : `${heading}\n\n${body}`
+}
+
 /**
- * Merges an extending Agent's instructions into its parent's by `## ` heading: a named section replaces the parent's,
- * a new one is appended, and text before the first heading replaces the parent's.
+ * Applies a single section patch to `parent`, strictly scoped to `heading` so any `## ` lines inside `body`
+ * (fenced or unfenced) stay inside that section rather than replacing or creating other sections.
  */
-export const mergeAgentInstructions = (parent: string, child: string): string => {
+export const applyInstructionSectionPatch = (
+  parent: string,
+  heading: string,
+  body: string,
+  mode: InstructionMergeMode = 'replace'
+): string => {
+  const normalizedHeading = heading.trim()
+  const normalizedBody = body.trim()
+  const base = instructionSections(parent)
+  const matched = base.sections.some(section => section.heading === normalizedHeading)
+
+  if (mode === 'append' && normalizedBody === '' && matched) return parent
+
+  const sectionText = normalizedBody === '' ? normalizedHeading : `${normalizedHeading}\n\n${normalizedBody}`
+
+  if (!matched)
+    return [base.preamble, ...base.sections.map(section => section.text), sectionText]
+      .filter(part => part !== '')
+      .join('\n\n')
+
+  return [
+    base.preamble,
+    ...base.sections.map(section => {
+      if (section.heading !== normalizedHeading) return section.text
+
+      return mode === 'append' ? appendSectionText(section.text, sectionText) : sectionText
+    })
+  ]
+    .filter(part => part !== '')
+    .join('\n\n')
+}
+
+/**
+ * Merges instructions into `parent` by `## ` heading.
+ * - `replace` (default): a named section replaces the parent's, a new one is appended, and text before the first heading replaces the parent's.
+ * - `append`: a named section's body is appended to the parent's matching section (or added at the end when absent), and preamble text is appended to the parent's preamble.
+ */
+export const mergeAgentInstructions = (
+  parent: string,
+  child: string,
+  mode: InstructionMergeMode = 'replace'
+): string => {
   const base = instructionSections(parent)
   const own = instructionSections(child)
   const named = new Map(own.sections.map(section => [section.heading, section.text]))
   const inherited = new Set(base.sections.map(section => section.heading))
 
+  const preamble =
+    mode === 'append'
+      ? [base.preamble, own.preamble].filter(part => part !== '').join('\n\n')
+      : own.preamble === ''
+        ? base.preamble
+        : own.preamble
+
   return [
-    own.preamble === '' ? base.preamble : own.preamble,
-    ...base.sections.map(section => named.get(section.heading) ?? section.text),
+    preamble,
+    ...base.sections.map(section => {
+      const incoming = named.get(section.heading)
+
+      if (incoming === undefined) return section.text
+
+      return mode === 'append' ? appendSectionText(section.text, incoming) : incoming
+    }),
     ...own.sections.filter(section => !inherited.has(section.heading)).map(section => section.text)
   ]
     .filter(part => part !== '')
@@ -145,28 +311,45 @@ export const mergeAgentInstructions = (parent: string, child: string): string =>
 }
 
 /**
- * Resolves an Agent and the chain it extends into one Agent. An Agent that extends its own id extends the version
- * below its layer, as a fork does.
+ * Resolves an Agent and the chain it extends into one Agent, keeping the Agent id, layer, Kit, and Kit version that
+ * declared each field along with the extends chain from the Agent to its root.
  */
-export const resolveAgent = (
+export const resolveAgentWithProvenance = (
   id: string,
   listings: LayerListings<AgentListing>,
   options: { readonly below?: LoopLayer } = {},
   seen: ReadonlySet<string> = new Set()
-): { readonly layer: LoopLayer; readonly agent: ResolvedAgent; readonly fieldLayers: AgentFieldLayers } | undefined => {
+): ResolvedAgentWithProvenance | undefined => {
   const resolved = resolveLayered(id, listings, options)
 
   if (resolved === undefined) return undefined
   const key = `${resolved.layer}:${id}`
 
   if (seen.has(key)) throw new Error(`Agent "${id}" extends itself through a cycle`)
-  const { extends: parentId, kit: _kit, ...fields } = resolved.entry
+  const { extends: parentId, kit, kitVersion, ...fields } = resolved.entry
   const { id: _id, ...named } = fields
+
+  const origin: AgentOrigin = {
+    id,
+    layer: resolved.layer,
+    ...(kit === undefined ? undefined : { kit }),
+    ...(kitVersion === undefined ? undefined : { kitVersion })
+  }
+
   const ownLayers = Object.fromEntries(Object.keys(named).map(field => [field, resolved.layer]))
+  const ownOrigins = Object.fromEntries(Object.keys(named).map(field => [field, origin]))
 
-  if (parentId === undefined) return { layer: resolved.layer, agent: fields, fieldLayers: ownLayers }
+  if (parentId === undefined)
+    return {
+      layer: resolved.layer,
+      agent: fields,
+      fieldLayers: ownLayers,
+      fieldOrigins: ownOrigins,
+      extendsChain: [id],
+      origin
+    }
 
-  const parent = resolveAgent(
+  const parent = resolveAgentWithProvenance(
     parentId,
     listings,
     parentId === id ? { below: resolved.layer } : {},
@@ -180,18 +363,58 @@ export const resolveAgent = (
 
   // A layer that changes the Harness without naming a model drops the inherited one, as a fallback with no model uses
   // the Harness's own: another Harness's model would not launch.
-  const { model: _model, ...withoutModel } = parent?.agent ?? {}
-  const { model: _modelLayer, ...layersWithoutModel } = parent?.fieldLayers ?? {}
   const dropsModel = fields.harness !== undefined && fields.model === undefined
+
+  // A layer that declares non-empty tools without explicitly setting toolless drops inherited toolless so the child
+  // actually receives its requested tools.
+  const dropsToolless = fields.tools !== undefined && fields.tools.length > 0 && fields.toolless === undefined
+  const parentAgent: Partial<ResolvedAgent> = parent?.agent ?? {}
+  const parentLayers: AgentFieldLayers = parent?.fieldLayers ?? {}
+  const parentOrigins: AgentFieldOrigins = parent?.fieldOrigins ?? {}
+  const { model: _model, toolless: _toolless, ...parentAgentRest } = parentAgent
+  const { model: _modelLayer, toolless: _toollessLayer, ...parentLayersRest } = parentLayers
+  const { model: _modelOrigin, toolless: _toollessOrigin, ...parentOriginsRest } = parentOrigins
 
   return {
     layer: resolved.layer,
     agent: {
-      ...(dropsModel ? withoutModel : parent?.agent),
+      ...parentAgentRest,
+      ...(dropsModel || parentAgent.model === undefined ? undefined : { model: parentAgent.model }),
+      ...(dropsToolless || parentAgent.toolless === undefined ? undefined : { toolless: parentAgent.toolless }),
       ...fields,
       id,
       ...(instructions === undefined ? undefined : { instructions })
     },
-    fieldLayers: { ...(dropsModel ? layersWithoutModel : parent?.fieldLayers), ...ownLayers }
+    fieldLayers: {
+      ...parentLayersRest,
+      ...(dropsModel || parentLayers.model === undefined ? undefined : { model: parentLayers.model }),
+      ...(dropsToolless || parentLayers.toolless === undefined ? undefined : { toolless: parentLayers.toolless }),
+      ...ownLayers
+    },
+    fieldOrigins: {
+      ...parentOriginsRest,
+      ...(dropsModel || parentOrigins.model === undefined ? undefined : { model: parentOrigins.model }),
+      ...(dropsToolless || parentOrigins.toolless === undefined ? undefined : { toolless: parentOrigins.toolless }),
+      ...ownOrigins
+    },
+    extendsChain: [id, ...(parent?.extendsChain ?? [])],
+    origin
   }
+}
+
+/**
+ * Resolves an Agent and the chain it extends into one Agent. An Agent that extends its own id extends the version
+ * below its layer, as a fork does.
+ */
+export const resolveAgent = (
+  id: string,
+  listings: LayerListings<AgentListing>,
+  options: { readonly below?: LoopLayer } = {},
+  seen: ReadonlySet<string> = new Set()
+): { readonly layer: LoopLayer; readonly agent: ResolvedAgent; readonly fieldLayers: AgentFieldLayers } | undefined => {
+  const resolved = resolveAgentWithProvenance(id, listings, options, seen)
+
+  return resolved === undefined
+    ? undefined
+    : { layer: resolved.layer, agent: resolved.agent, fieldLayers: resolved.fieldLayers }
 }

@@ -21,6 +21,7 @@ import { restartDelay, unitService } from './pod-services'
 import { egressUnit } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { RunnerPodPace, RunnerPodProgram } from './runner-pod'
+import { RunnerDrainedExitCode } from './runner-update'
 import {
   cliTest,
   type CliTestServices,
@@ -118,10 +119,12 @@ const podOn = (
       api,
       memory,
       sent,
+      runner,
       start,
       store: (code: string) => writeText(`${home}/codes/0`, `${code}\n`),
       withdraw: fs.remove(`${home}/codes/0`, { force: true }),
       isReady: exists(`${home}/state/ready`),
+      isDrained: exists(`${home}/state/drained`),
       runnerPid: readText(`${home}/state/runner-ready`)
     }
   })
@@ -357,6 +360,42 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman run
         expect(yield* processOf(`unix://${home}/.kitman/runner/data/engines`)).toBe(engine)
       })
     )
+  )
+
+  it.live(
+    'ends cleanly without restarting its Runner when it exits drained, and refuses to start again on that pod',
+    () =>
+      podTest(home =>
+        Effect.gen(function* () {
+          const pod = yield* podOn(home)
+          const trigger = `${home}/drain-now`
+          yield* writeText(
+            pod.runner,
+            `#!/bin/sh\nprintf %s $$ >"$KITMAN_RUNNER_READY_FILE"\nwhile [ ! -f "${trigger}" ]; do sleep 0.05; done\nexit ${RunnerDrainedExitCode}\n`,
+            { mode: 0o755 }
+          )
+
+          yield* pod.store('kp_runner_ok')
+          const first = yield* pod.start
+          yield* until(pod.isReady)
+          const engine = yield* processOf(`unix://${home}/.kitman/runner/data/engines`)
+          expect(engine).toBeDefined()
+
+          yield* writeText(trigger, '')
+          yield* Fiber.join(first).pipe(Effect.timeout('45 seconds'))
+
+          expect(yield* pod.isDrained).toBe(true)
+          expect(yield* pod.isReady).toBe(false)
+          expect(yield* processOf(`unix://${home}/.kitman/runner/data/engines`)).toBeUndefined()
+          expect(yield* logged).toContain('drained and stopped')
+
+          // A container restart inside the same pod sees the drained marker and stops without starting its Runner again.
+          const second = yield* pod.start
+          yield* Fiber.join(second).pipe(Effect.timeout('15 seconds'))
+          expect(yield* pod.isReady).toBe(false)
+          expect(yield* processOf(`unix://${home}/.kitman/runner/data/engines`)).toBeUndefined()
+        })
+      )
   )
 
   it.live('refuses to run outside a StatefulSet, whose pods have an ordinal', () =>

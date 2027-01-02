@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Logger from 'effect/Logger'
+import type * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
@@ -23,20 +24,32 @@ import { egressFilesIn } from './egress/egress-files'
 import { engineConnection } from './egress/fake-engine.test-support'
 import { VmId } from './egress/policy'
 import { freePort } from './half-close.test-support'
+import { transcriptJournal } from './transcript-journal'
 import { readOpencode } from './opencode-store'
 import {
   claudeLoginLost,
   claudeOutOfQuota,
   claudeProviderRefusal,
+  claudeStatusLineUsage,
+  codexLoginLost,
   codexProviderRefusal,
+  codexUsageReading,
   opencodeProviderRefusal,
   antigravityError,
   antigravityProviderRefusal,
   loggedProviderRefusal,
   piProviderRefusal,
+  readClaudeStatusLineUsage,
   sessionLines,
   transcriptRelay
 } from './transcript-relay'
+import {
+  claudeRateLimitsFileName,
+  claudeStatusLineScript,
+  claudeStatusLineScriptName,
+  usesClaudeSubscription,
+  withClaudeStatusLine
+} from './agent-step-attempt'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 class SocketClosed extends Data.TaggedError('SocketClosed')<{ readonly message: string }> {}
@@ -3420,6 +3433,137 @@ describe('Claude Code refused by its provider, in its session', () => {
   )
 })
 
+describe('a message Claude Code is sent while a tool runs', () => {
+  it.effect('leaves the result of that tool in the Transcript once, though the session repeats it for the model', () =>
+    Effect.gen(function* () {
+      const { fs, path, sent, relay, source } = yield* relayedSession
+      const result = claude.result('edit-1', 'done')
+
+      const repeated = {
+        type: 'api-request-blob',
+        message: {
+          role: 'user',
+          content: [...result.message.content, { type: 'text', text: 'The user sent a new message: keep the names' }]
+        }
+      }
+
+      yield* appended(fs, path, lines(claude.edited('edit-1', 'a.ts'), result, repeated))
+      yield* relay.read(source)
+      yield* relay.flush
+
+      expect(sent.map(({ event }) => event.kind)).toEqual(['tool_call', 'file', 'tool_result'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('a Transcript another process of the Runner goes on with', () => {
+  const steer = (text: string) => ({ kind: 'steer', messageId: text, text }) as const
+  const refused = { kind: 'secret_refused', host: 'evil.example.com', reason: 'Not allowed there.' } as const
+
+  /** A session half of which an earlier attempt relayed, and what a Runner that then died sent and noted of the rest. */
+  const interrupted = Effect.gen(function* () {
+    const { fs, path, sent, source } = yield* relayedSession
+    const journal = transcriptJournal(`${source.confinedTo}/notes/journal.json`)
+    const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+    yield* fs.writeFileString(path, lines(claude.said('earlier 1'), claude.said('earlier 2')))
+
+    const relay = transcriptRelay({
+      harness: 'claude',
+      send: entries => Effect.sync(() => void sent.push(...entries)),
+      skipLines: 2,
+      sequence: 3,
+      startedAt: 1_000,
+      noted: noted => Effect.provide(journal.write(noted), files)
+    })
+
+    yield* relay.record([{ kind: 'lifecycle', state: 'started' }])
+    yield* appended(fs, path, lines(claude.edited('edit-1', 'a.ts'), claude.result('edit-1', 'done')))
+    yield* relay.read(source)
+    yield* relay.record([steer('look at b.ts')])
+    yield* relay.recordOnce(refused)
+    yield* appended(fs, path, lines(claude.said('looking')))
+    yield* relay.read(source)
+
+    return { fs, path, sent, source, journal }
+  })
+
+  it.effect('has each entry once under its own number, wherever Kitman stopped taking them', () =>
+    Effect.gen(function* () {
+      const { fs, path, sent, source, journal } = yield* interrupted
+      yield* appended(fs, path, lines(claude.said('while nobody watched')))
+      const last = sent.at(-1)?.sequence ?? 0
+      expect(sent.map(({ sequence }) => sequence)).toEqual(Array.from({ length: last - 3 }, (_, index) => index + 4))
+
+      for (let taken = 3; taken <= last; taken += 1) {
+        const again: TranscriptAppendEntry[] = []
+        const continues = yield* journal.read
+
+        const relay = transcriptRelay({
+          harness: 'claude',
+          send: entries => Effect.sync(() => void again.push(...entries)),
+          sequence: taken,
+          ...(continues === undefined ? undefined : { continues })
+        })
+
+        yield* relay.read(source)
+        yield* relay.recordOnce(refused)
+        yield* relay.record([steer('and now c.ts')])
+        yield* relay.flush
+
+        expect([...sent.filter(({ sequence }) => sequence <= taken), ...again]).toEqual([
+          ...sent,
+          { sequence: last + 1, event: { kind: 'message', role: 'assistant', text: 'while nobody watched' } },
+          { sequence: last + 2, event: steer('and now c.ts') }
+        ])
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is noted anew, so that a third process goes on from it as well', () =>
+    Effect.gen(function* () {
+      const { fs, path, sent, source, journal } = yield* interrupted
+      const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+      const taken = 6
+
+      const goesOn = (entries: TranscriptAppendEntry[], sequence: number) =>
+        Effect.map(journal.read, continues =>
+          transcriptRelay({
+            harness: 'claude',
+            send: batch => Effect.sync(() => void entries.push(...batch)),
+            sequence,
+            noted: noted => Effect.provide(journal.write(noted), files),
+            ...(continues === undefined ? undefined : { continues })
+          })
+        )
+
+      const second: TranscriptAppendEntry[] = []
+      const relay = yield* goesOn(second, taken)
+      yield* relay.read(source)
+      yield* relay.record([steer('and now c.ts')])
+      yield* relay.flush
+      const last = second.at(-1)?.sequence ?? 0
+      yield* appended(fs, path, lines(claude.said('at c.ts')))
+
+      const third: TranscriptAppendEntry[] = []
+      yield* (yield* goesOn(third, last)).read(source)
+
+      expect(third).toEqual([{ sequence: last + 1, event: { kind: 'message', role: 'assistant', text: 'at c.ts' } }])
+      expect([...sent.filter(({ sequence }) => sequence <= taken), ...second].slice(0, sent.length)).toEqual(sent)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('has no journal to go on from when that cannot be read, or was removed', () =>
+    Effect.gen(function* () {
+      const { fs, source, journal } = yield* interrupted
+      expect(yield* journal.read).toMatchObject({ skipLines: 2, from: 3, startedAt: 1_000 })
+      yield* journal.remove
+      expect(yield* journal.read).toBeUndefined()
+      yield* fs.writeFileString(`${source.confinedTo}/notes/journal.json`, '{"skipLines":')
+      expect(yield* journal.read).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
 describe('Codex refused by its provider', () => {
   /** Codex 0.167's last line of a turn that ended on an error. */
   const ended = (message: string, codexErrorInfo: JsonValue) => ({
@@ -3450,6 +3594,24 @@ describe('Codex refused by its provider', () => {
       )?.kind
     ).toBe('login_refused')
     expect(codexProviderRefusal(ended('Sign in again', 'unauthorized'))?.kind).toBe('login_refused')
+  })
+
+  it('reads a reused, revoked or expired ChatGPT refresh token as login loss and refusal', () => {
+    const cases = [
+      'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+      'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
+      'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.',
+      'token refresh failed: refresh_token_reused',
+      'token refresh failed: refresh_token_invalidated',
+      'token refresh failed: refresh_token_expired'
+    ]
+
+    for (const message of cases) {
+      expect(codexLoginLost(ended(message, 'invalid_grant'))).toBe(message)
+      expect(codexProviderRefusal(ended(message, 'invalid_grant'))).toEqual({ summary: message, kind: 'login_refused' })
+    }
+
+    expect(codexLoginLost(ended('context window exceeded', 'context_window_exceeded'))).toBeUndefined()
   })
 
   it('reads the rate limit Codex stopped retrying', () => {
@@ -3563,6 +3725,171 @@ describe('Codex refused by its provider', () => {
       expect(yield* relay.refusal).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+})
+
+describe('Harness usage readings', () => {
+  const codexCounted = (primary: JsonValue, secondary: JsonValue, extra: Record<string, JsonValue> = {}) => ({
+    timestamp: '2026-11-03T16:41:02.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: null,
+      rate_limits: {
+        limit_id: 'codex',
+        limit_name: 'secret-plan-label',
+        primary,
+        secondary,
+        credits: { balance: '999.99', has_credits: true },
+        plan_type: 'pro',
+        ...extra
+      }
+    }
+  })
+
+  it.effect('reads both windows from a recorded Codex session and ignores trailing null windows', () =>
+    Effect.gen(function* () {
+      const { relay, wrote } = yield* fileRelay('codex')
+
+      yield* wrote(
+        codexCounted(
+          { used_percent: 62.5, window_minutes: 300, resets_at: 1_793_741_755 },
+          { used_percent: 18, window_minutes: 10_080, resets_at: 1_794_100_000 }
+        ),
+        codexCounted(null, null, { limit_id: 'premium' })
+      )
+
+      expect(yield* relay.usage).toEqual({
+        readAt: '2026-11-03T16:41:02.000Z',
+        windows: [
+          { usedPercent: 62.5, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+          { usedPercent: 18, windowMinutes: 10_080, resetsAt: '2026-11-08T01:06:40.000Z' }
+        ]
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('reads both windows from a recorded Claude Code status line input via the config dir script', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-claude-usage-' })
+      const scriptPath = `${configDir}/${claudeStatusLineScriptName}`
+      const rateLimitsPath = `${configDir}/${claudeRateLimitsFileName}`
+      yield* fs.writeFileString(scriptPath, claudeStatusLineScript)
+
+      const recordedInput = {
+        session_id: 'sess-should-not-leave',
+        transcript_path: '/home/owner/.claude/projects/secret.jsonl',
+        cwd: '/home/owner/private-repo',
+        model: { id: 'claude-sonnet-4-6', display_name: 'Sonnet' },
+        cost: { total_cost_usd: 1.23 },
+        access_token: 'sk-ant-oat01-never-send',
+        rate_limits: {
+          five_hour: { used_percentage: 23.5, resets_at: 1_793_741_755 },
+          seven_day: { used_percentage: 41.2, resets_at: 1_794_100_000 }
+        }
+      }
+
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      const proc = yield* spawner.spawn(
+        ChildProcess.make('sh', [scriptPath], {
+          stdin: Stream.make(new TextEncoder().encode(encodeJsonStringSync(recordedInput)))
+        })
+      )
+
+      expect(yield* proc.exitCode).toBe(0)
+
+      const reading = yield* readClaudeStatusLineUsage(rateLimitsPath)
+
+      expect(reading).toBeDefined()
+      expect(reading?.windows).toEqual([
+        { usedPercent: 23.5, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+        { usedPercent: 41.2, windowMinutes: 10_080, resetsAt: '2026-11-08T01:06:40.000Z' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it('sends nothing but shares, windows and times for both Codex and Claude Code', () => {
+    const codexReading = codexUsageReading(
+      {
+        limit_id: 'codex',
+        plan_type: 'pro',
+        credits: { balance: '42.00' },
+        account_email: 'owner@example.com',
+        primary: { used_percent: 55, window_minutes: 300, resets_at: 1_793_741_755, extra: 'drop-me' },
+        secondary: { used_percent: 12, window_minutes: 10_080, resets_at: 1_794_100_000 }
+      },
+      Date.parse('2026-11-03T16:41:02.000Z')
+    )
+
+    const claudeReading = claudeStatusLineUsage(
+      {
+        session_id: 'sess-secret',
+        account: { email: 'owner@example.com', org: 'private-org' },
+        oauth_token: 'sk-ant-oat01-secret',
+        cwd: '/tmp/secret',
+        cost: { total_cost_usd: 9.99 },
+        rate_limits: {
+          five_hour: { used_percentage: 80, resets_at: 1_793_741_755, plan: 'max' },
+          seven_day: { used_percentage: 30, resets_at: 1_794_100_000 }
+        }
+      },
+      Date.parse('2026-11-03T16:41:02.000Z')
+    )
+
+    for (const reading of [codexReading, claudeReading]) {
+      expect(reading).toBeDefined()
+
+      if (reading === undefined) throw new Error('expected usage reading')
+      expect(Object.keys(reading).toSorted()).toEqual(['readAt', 'windows'])
+
+      for (const entry of reading.windows) {
+        expect(Object.keys(entry).toSorted()).toEqual(['resetsAt', 'usedPercent', 'windowMinutes'])
+      }
+
+      const serialized = encodeUnknownJsonStringSync(reading)
+      expect(serialized).not.toContain('owner@example.com')
+      expect(serialized).not.toContain('secret')
+      expect(serialized).not.toContain('plan')
+      expect(serialized).not.toContain('credits')
+      expect(serialized).not.toContain('cost')
+      expect(serialized).not.toContain('session_id')
+    }
+  })
+
+  it('enables the Claude status line helper for subscriptions only, not API keys', () => {
+    expect(usesClaudeSubscription({ wayIn: 'subscription' })).toBe(true)
+    expect(usesClaudeSubscription({ secrets: { CLAUDE_CODE_OAUTH_TOKEN: 'ref' } })).toBe(true)
+    expect(usesClaudeSubscription({ wayIn: 'api_key' })).toBe(false)
+    expect(usesClaudeSubscription({ secrets: { ANTHROPIC_API_KEY: 'ref' } })).toBe(false)
+    expect(usesClaudeSubscription({})).toBe(false)
+  })
+
+  it('merges statusLine into JSON object --settings and preserves non-JSON-object --settings', () => {
+    const baseLaunch = {
+      command: 'claude',
+      binary: 'claude',
+      env: {},
+      files: []
+    }
+
+    const objectLaunch = { ...baseLaunch, args: ['--settings', '{"model":"sonnet"}'] }
+
+    const updated = withClaudeStatusLine(objectLaunch, '/tmp/cfg')
+    expect(JSON.parse(updated.args[1] ?? '{}')).toEqual({
+      model: 'sonnet',
+      statusLine: { type: 'command', command: "sh '/tmp/cfg/.kitman-statusline.sh'" }
+    })
+    expect(updated.files).toHaveLength(1)
+
+    const filePathLaunch = { ...baseLaunch, args: ['--settings', '/etc/claude/settings.json'] }
+
+    expect(withClaudeStatusLine(filePathLaunch, '/tmp/cfg')).toBe(filePathLaunch)
+
+    const arrayLaunch = { ...baseLaunch, args: ['--settings', '[1,2]'] }
+
+    expect(withClaudeStatusLine(arrayLaunch, '/tmp/cfg')).toBe(arrayLaunch)
+  })
 })
 
 describe('OpenCode refused by its provider', () => {

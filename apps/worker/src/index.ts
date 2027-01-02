@@ -1,17 +1,23 @@
+import { docsIndex } from '@kitman/mcp/docs'
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
 import { currentDate, toDate } from '@kitman/core/time'
 import { liveEvents, runnerReplicas } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import {
+  EmbedderIndex,
+  type EmbeddingSourceRegistry,
   FeedbackForwarder,
   type FeedbackFixScope,
   reconcileFeedbackFixes,
+  runEmbedderLifecyclePass,
   runningKitmanVersionConfig,
+  syncGuideDocsForEmbedderWorkspaces,
   KitmanDb,
   KitStore,
   ProgramRunStore,
   pruneExpiredRunFiles,
+  pruneRunnerRoom,
   pruneRunnerSizes,
   pruneUnclaimedEnvironments,
   pruneExpiredTranscripts,
@@ -241,6 +247,11 @@ export const pruneEnvironments = pruneUnclaimedEnvironments().pipe(
   logDefect('unclaimed_environments_prune_failed')
 )
 
+export const pruneRoom = pruneRunnerRoom().pipe(
+  Effect.catch(error => Effect.logWarning('runner_room_prune_failed', error.message)),
+  logDefect('runner_room_prune_failed')
+)
+
 /** Active Runner replicas silent for this long are reaped so zombie rows do not accumulate. */
 export const staleRunnerReplicaThresholdMs = 15 * 60_000
 
@@ -279,6 +290,38 @@ export const reapStaleRunnerReplicasPass = (thresholdMs = staleRunnerReplicaThre
 export const reapStaleRunnerReplicas = reapStaleRunnerReplicasPass().pipe(
   Effect.catch(error => Effect.logWarning('runner_replica_reap_failed', error.message)),
   logDefect('runner_replica_reap_failed')
+)
+
+/** Orphaned per-Embedder HNSW indexes are dropped after erasure or interrupted activation. */
+export const embedderIndexReconcileIntervalMs = 60 * 60_000
+
+export const reconcileEmbedderIndexes = EmbedderIndex.use(index => index.reconcileOrphaned).pipe(
+  Effect.tap(result =>
+    result.dropped.length > 0
+      ? Effect.logInfo('embedder_indexes.reconciled').pipe(Effect.annotateLogs({ dropped: result.dropped }))
+      : Effect.void
+  ),
+  Effect.catch(error => Effect.logWarning('embedder_index_reconcile_failed', error.message)),
+  logDefect('embedder_index_reconcile_failed')
+)
+
+/** Backfill enumeration, HNSW index builds, fenced blue/green swaps, and retirement run on this cadence. */
+export const embedderLifecyclePollIntervalMs = 5_000
+
+export const runEmbedderLifecycle = runEmbedderLifecyclePass().pipe(
+  Effect.tap(result =>
+    result.swapped.length > 0 || result.retired.length > 0
+      ? Effect.logInfo('embedder_lifecycle.pass').pipe(
+          Effect.annotateLogs({
+            swapped: result.swapped.length,
+            retired: result.retired.length,
+            enumeratedPages: result.enumeratedPages
+          })
+        )
+      : Effect.void
+  ),
+  Effect.catch(error => Effect.logWarning('embedder_lifecycle_failed', error.message)),
+  logDefect('embedder_lifecycle_failed')
 )
 
 /** A failed delete waits at least 30 seconds before its next attempt, so a minute between passes keeps up. */
@@ -323,6 +366,20 @@ const reconcileFixes = (scope?: FeedbackFixScope) =>
     return yield* reconcileFeedbackFixes(version, scope)
   })
 
+/** As the control plane starts, maybe on a new version: sync Kitman guides for every Workspace with an Embedder. */
+export const syncGuideDocsOnStart = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const kitmanVersion = yield* runningKitmanVersionConfig
+  const result = yield* syncGuideDocsForEmbedderWorkspaces(db, { guides: docsIndex, kitmanVersion })
+
+  if (result.enqueued > 0 || result.deleted > 0) {
+    yield* Effect.logInfo('doc_guides.synced').pipe(Effect.annotateLogs(result))
+  }
+}).pipe(
+  Effect.catch(error => Effect.logWarning('doc_guides_sync_failed', error.message)),
+  logDefect('doc_guides_sync_failed')
+)
+
 /** As the control plane starts, maybe on a new version: the statuses are read first, then every open blocker checked. */
 export const reconcileFeedbackFixesOnStart = Effect.andThen(
   refreshForwardedFeedbackStatus,
@@ -357,6 +414,8 @@ export const workerReady = Effect.gen(function* () {
 
 export function runWorker<Error>(
   services: Layer.Layer<
+    | EmbedderIndex
+    | EmbeddingSourceRegistry
     | ScheduleHost
     | HeldEvents
     | ProgramRunStore
@@ -403,7 +462,7 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(
         Effect.forever(
           Effect.andThen(
-            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles, pruneSizes, pruneEnvironments], {
+            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles, pruneSizes, pruneEnvironments, pruneRoom], {
               discard: true
             }),
             Effect.sleep(kitBundlePruneIntervalMs)
@@ -417,6 +476,12 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(disposeStoredObjects, Effect.sleep(storageDisposalIntervalMs)))
       )
       yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(reconcileEmbedderIndexes, Effect.sleep(embedderIndexReconcileIntervalMs)))
+      )
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(runEmbedderLifecycle, Effect.sleep(embedderLifecyclePollIntervalMs)))
+      )
+      yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(followKitReleases, Effect.sleep(kitReleaseFollowIntervalMs)))
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(dispatchPushes, Effect.sleep(pushDispatchIntervalMs))))
@@ -425,6 +490,7 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(dispatchHeldEvents, Effect.sleep(heldEventDispatchIntervalMs)))
       )
       yield* Effect.forkScoped(reconcileFeedbackFixesOnStart)
+      yield* Effect.forkScoped(syncGuideDocsOnStart)
       yield* Effect.forkScoped(watchFeedbackReceipts)
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(forwardFeedback, Effect.sleep(feedbackForwardIntervalMs))))
 

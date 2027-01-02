@@ -33,7 +33,7 @@ const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
 const eventSequence = '20261208120000_event_sequence'
 
 /** The StepAttempt column the resume reads that a migration after the rename adds. */
-const captureStep = await Effect.runPromise(migrationNamed('task_category_since'))
+const captureStep = await Effect.runPromise(migrationNamed('mission_status_since'))
 
 const verifyRequest = '20261209164702_verify_request'
 
@@ -46,6 +46,14 @@ const workUnitHostCause = '20261225175131_work_unit_host_cause'
 const unrecordedLeases = await Effect.runPromise(migrationNamed('unrecorded_leases'))
 
 const unrecordedClaims = await Effect.runPromise(migrationNamed('unrecorded_claims'))
+
+const workUnitOutOfMemory = await Effect.runPromise(migrationNamed('work_unit_out_of_memory'))
+
+const choiceRecord = await Effect.runPromise(migrationNamed('choice_record'))
+
+const stepAttemptWaitingFor = await Effect.runPromise(migrationNamed('step_attempt_waiting_for'))
+
+const signalsMigration = await Effect.runPromise(migrationNamed('signals'))
 
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
@@ -94,7 +102,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
             const sql = yield* PgClient.PgClient
             const now = toDate(wallClockMillis())
 
-            yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('workspace', 'Workspace', 'workspace', now())`
+            yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('workspace', 'Workspace', 'workspace', ${now})`
             yield* db.insert(agentHosts).values({ id: 'host', createdAt: now, updatedAt: now })
             yield* db.insert(agents).values({
               id: 'agent',
@@ -204,7 +212,11 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 captureStep,
                 workUnitHostCause,
                 unrecordedLeases,
-                unrecordedClaims
+                unrecordedClaims,
+                workUnitOutOfMemory,
+                choiceRecord,
+                stepAttemptWaitingFor,
+                signalsMigration
               ],
               name => migrations.apply(name)
             )

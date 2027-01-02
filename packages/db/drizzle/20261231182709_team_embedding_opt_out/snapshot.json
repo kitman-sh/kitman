@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5e0b5529-a1f0-4af2-a96b-f8b02e9f8a51",
+  "prevIds": [
+    "2c91a319-58e5-4d89-90f2-ae25ce7f0e20"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "teams",
+        "embedding_opted_out"
+      ],
+      "writes": [
+        "s|col|public.teams.embedding_opted_out",
+        "n|col|public.teams.embedding_opted_out",
+        "e|col|public.teams.embedding_opted_out"
+      ],
+      "reads": [
+        "n|tbl|public.teams",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "teams",
+        "name": "embedding_opted_out",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

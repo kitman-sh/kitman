@@ -31,6 +31,7 @@ RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ign
 FROM scratch AS source
 WORKDIR /app
 COPY apps/worker apps/worker
+COPY apps/mcp apps/mcp
 COPY packages/application packages/application
 COPY packages/core packages/core
 COPY packages/db packages/db

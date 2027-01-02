@@ -13,7 +13,7 @@ import { toIso } from '@kitman/core/time'
 import { tmpdir } from 'node:os'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, describe, expect, it, vi } from '@effect/vitest'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -23,6 +23,7 @@ import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Option from 'effect/Option'
+import * as Queue from 'effect/Queue'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
@@ -34,17 +35,25 @@ import * as Schema from 'effect/Schema'
 import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestClock } from 'effect/testing'
-import { AgentBackend, type AgentBackendRequest } from './agent-backend'
+import { AgentBackend, type AgentBackendRequest, type CommandOutOfMemory } from './agent-backend'
 import { kitmanTestImage } from './check-engine.test-support'
 import type { AgentForgeAccess } from './agent-forge'
 import { makeCheckEnvironments } from './check-environments'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
-import { Engine } from './environment/engine'
+import { Engine, GiB } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { makeFakeKernel } from './environment/memory-watch.test-support'
+import * as stepEnvironmentModule from './environment/step-environment'
 import type { StepEnvironments } from './environment/step-environment'
 import { harnessAdapter } from './harness-adapters'
-import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
+import {
+  herdrCoreAgentBackendLayer,
+  isAtWork,
+  paneSettleMs,
+  promptAsked,
+  withMiseTrust
+} from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
@@ -226,8 +235,16 @@ const backendLayer = (
   fileSystem?: FileSystem.FileSystem,
   stepProcesses: Layer.Layer<StepProcesses> = stepProcessesLayer.pipe(Layer.provide(BunServices.layer)),
   overrides: Partial<Parameters<typeof herdrCoreAgentBackendLayer>[0]> = {}
-) =>
-  herdrCoreAgentBackendLayer({
+) => {
+  const services = Layer.merge(
+    BunServices.layer,
+    Layer.effect(
+      ChildProcessSpawner.ChildProcessSpawner,
+      Effect.map(ChildProcessSpawner.ChildProcessSpawner, core.reachedThrough)
+    ).pipe(Layer.provide(BunServices.layer))
+  )
+
+  return herdrCoreAgentBackendLayer({
     teardownDelayMs: 0,
     briefAckMs: 100,
     blockedGraceMs: 50,
@@ -249,8 +266,9 @@ const backendLayer = (
     Layer.provide(core.layer),
     Layer.provide(stepProcesses),
     Layer.provide(fileSystem === undefined ? Layer.empty : Layer.succeed(FileSystem.FileSystem, fileSystem)),
-    Layer.provide(BunServices.layer)
+    Layer.provide(services)
   )
+}
 
 const execute = (
   core: FakeCore,
@@ -2035,6 +2053,42 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live.each([
+    'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+    'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
+    'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.'
+  ])('fails as a lost login when Codex shows its documented refresh token refusal: %s', message =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, screen: `${message}\n` })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_login_lost',
+        summary: expect.stringContaining('Your access token could not be refreshed')
+      })
+    })
+  )
+
+  it.live.each([
+    'Error reading docs/research/environments/codex-login.md: refresh_token_reused\n',
+    'const code = "refresh_token_invalidated"\n',
+    'case "refresh_token_expired":\n'
+  ])('does not treat bare refresh_token error codes in terminal output as a lost login: %s', screen =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, screen })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
   // KIT-547: under load another Claude Code session's save dropped the workspace's trust from `.claude.json`.
   it.live('fails an agent blocked at the folder trust prompt as a setup prompt, so its Step starts again', () =>
     Effect.gen(function* () {
@@ -3320,7 +3374,8 @@ describe("a Step's Secrets", () => {
   const ranInEnvironment = (
     { forge, ...launch }: Partial<AgentBackendRequest['launch']> & { readonly forge?: AgentForgeAccess },
     overrides: Partial<AgentBackendRequest> = {},
-    memory = makeInMemoryEngine()
+    memory = makeInMemoryEngine(),
+    core = fakeCore()
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -3340,15 +3395,15 @@ describe("a Step's Secrets", () => {
             harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
             kitman: '/opt/kitman/kitman'
           }),
-        budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+        budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
         image: kitmanTestImage
       }
 
       const configDir = `${directory}/config`
       yield* fs.makeDirectory(configDir)
 
-      yield* executeWith(
-        fakeCore(),
+      const outcome = yield* executeWith(
+        core,
         withLaunch(
           {
             brief: { ...brief, harness: 'claude' },
@@ -3376,8 +3431,126 @@ describe("a Step's Secrets", () => {
         )
       )
 
-      return { memory, home: yield* fs.readFileString(`${configDir}/home/.claude.json`) }
+      return { memory, outcome, home: yield* fs.readFileString(`${configDir}/home/.claude.json`) }
     }).pipe(Effect.scoped)
+
+  it.live('records a command that its Environment had no memory for, once for its processes, and goes on', () =>
+    Effect.gen(function* () {
+      const kernel = makeFakeKernel()
+      const core = fakeCore({ holdsTurn: true })
+      const recorded = yield* Queue.unbounded<CommandOutOfMemory>()
+      const submitted = yield* Ref.make(false)
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment(
+          {},
+          {
+            executionTimeoutMs: 30_000,
+            settled: Ref.get(submitted),
+            recordOutOfMemory: ended => Effect.asVoid(Queue.offer(recorded, ended))
+          },
+          makeInMemoryEngine({ run: kernel.run }),
+          core
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* kernel.end({
+        pid: 200,
+        name: 'node',
+        command: 'node /usr/bin/tsc --token ghp_0123456789abcdefghijABCDEFGHIJ012345'
+      })
+      yield* kernel.end({ pid: 201, name: 'node', command: 'node worker.js' })
+      const { command, memoryMib } = yield* Queue.take(recorded)
+
+      expect(memoryMib).toBe(2048)
+      expect(command).toContain('node /usr/bin/tsc')
+      expect(command).not.toContain('ghp_0123456789')
+      expect(attempt.pollUnsafe()).toBeUndefined()
+
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+      expect(yield* Fiber.join(attempt)).toMatchObject({ outcome: { status: 'settled' } })
+      expect(yield* Queue.size(recorded)).toBe(0)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('records a command ended for memory just before its Step settled', () =>
+    Effect.gen(function* () {
+      const kernel = makeFakeKernel({ watchedAfter: '1 second' })
+      const core = fakeCore({ holdsTurn: true })
+      const recorded: CommandOutOfMemory[] = []
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment(
+          {},
+          {
+            executionTimeoutMs: 30_000,
+            settled: Effect.succeed(true),
+            recordOutOfMemory: ended => Effect.sync(() => void recorded.push(ended))
+          },
+          makeInMemoryEngine({ run: kernel.run }),
+          core
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* kernel.end({ pid: 200, name: 'node', command: 'node /usr/bin/tsc' })
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ outcome: { status: 'settled' } })
+      expect(recorded).toEqual([{ command: 'node /usr/bin/tsc', memoryMib: 2048 }])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Step back whose Harness was ended for memory, with the memory it had, and records no command', () =>
+    Effect.gen(function* () {
+      const kernel = makeFakeKernel()
+      const core = fakeCore({ holdsTurn: true })
+      const recorded: CommandOutOfMemory[] = []
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment(
+          {},
+          {
+            executionTimeoutMs: 30_000,
+            settled: Effect.succeed(false),
+            recordOutOfMemory: ended => Effect.sync(() => void recorded.push(ended))
+          },
+          makeInMemoryEngine({ run: kernel.run }),
+          core
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* kernel.end({ pid: 100_001, name: 'claude', command: '/opt/kitman/claude' })
+      yield* core.exit('t1')
+
+      expect((yield* Fiber.join(attempt)).outcome).toEqual({
+        status: 'unreported',
+        reason: 'environment_lost: its Harness ran out of memory with 2 GiB',
+        outOfMemoryMib: 2048
+      })
+      expect(recorded).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Step back whose VM the machine ended for memory, with the memory it had', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment({}, { executionTimeoutMs: 30_000, settled: Effect.succeed(false) }, memory, core)
+      )
+
+      yield* core.answered('terminal.send')
+      yield* memory.kill('environment-1', 'out_of_memory')
+      yield* core.exit('t1')
+
+      expect((yield* Fiber.join(attempt)).outcome).toMatchObject({ status: 'unreported', outOfMemoryMib: 2048 })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
 
   it.live("has Egress swap the Runner's key at Anthropic's API alone, and the Step's Secrets at their own hosts", () =>
     Effect.gen(function* () {
@@ -3423,10 +3596,13 @@ describe("a Step's Secrets", () => {
 
       const given = memory.secretsGiven.map(secrets => secrets[reference])
 
-      expect([given[0], given.at(-1)]).toEqual([
+      // Idling the Run's Environment clears its secrets after the renewed token is given.
+      expect([given[0], given.at(-2), given.at(-1)]).toEqual([
         { value: 'first', hosts },
-        { value: 'second', hosts }
+        { value: 'second', hosts },
+        undefined
       ])
+      expect(memory.secretsGiven.at(-1)).toEqual({})
     }).pipe(Effect.provide(BunServices.layer))
   )
 
@@ -3498,6 +3674,169 @@ describe("a Step's Secrets", () => {
         { reference: 'secret://team/GRAFANA_TOKEN', host: 'an unnamed host at port 5432', reason: 'It was not HTTP.' }
       ])
     }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'passes attempt.workspaceId and appends Postgres environmentNotice to session.notes on new and resumed Steps',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        const runWithPostgres = (options: {
+          readonly expectsPostgres?: boolean
+          readonly withSnapshotPostgres?: boolean
+          readonly resumed?: boolean
+        }) =>
+          Effect.gen(function* () {
+            const seenOwners: { workspaceId: string; repoBindingId: string }[] = []
+            const memory = makeInMemoryEngine({ run: () => Effect.succeed({ exitCode: 0 }) })
+            const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+            const directory = yield* fs.makeTempDirectoryScoped()
+            yield* fs.writeFileString(`${directory}/herdr-core`, '\u007FELF', { mode: 0o755 })
+            yield* fs.makeDirectory(`${directory}/harnesses`)
+            const configDir = `${directory}/config`
+            yield* fs.makeDirectory(configDir)
+            const core = fakeCore()
+            const fakeHerdr = Context.get(yield* Layer.build(core.layer), HerdrCore)
+
+            const seed = yield* engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'agent', runId: 'run-seed', workUnitId: 'seed', repoBindingId: undefined },
+              image: kitmanTestImage,
+              cpus: 2,
+              memory: GiB.make(2)
+            })
+
+            yield* engine.start(seed.id)
+            yield* engine.save(seed.id, '/snapshots/s1/snapshot')
+            yield* engine.remove(seed.id)
+
+            const originalOpen = stepEnvironmentModule.openStepEnvironment
+
+            const spy = vi.spyOn(stepEnvironmentModule, 'openStepEnvironment').mockImplementation((envs, step) =>
+              Effect.map(originalOpen(envs, step), opened => ({
+                ...opened,
+                core: fakeHerdr
+              }))
+            )
+
+            yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()))
+
+            const snapshot = {
+              revision: 'rev-1',
+              lfsObjects: [] as const,
+              ...(options.withSnapshotPostgres
+                ? {
+                    postgres: {
+                      id: 'pg-1',
+                      container: 'kitman-pg-1',
+                      hostPort: 54321,
+                      user: 'kitman',
+                      password: 'pw'
+                    }
+                  }
+                : undefined),
+              file: '/snapshots/s1/snapshot',
+              directory: '/snapshots/s1'
+            }
+
+            const environments: StepEnvironments = {
+              engine,
+              files: engineFiles(directory, 'runner-1'),
+              environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+              certificate: Effect.succeed('certificate of runner-1'),
+              harnesses: () =>
+                Effect.succeed({
+                  mounts: [{ source: `${directory}/harnesses`, target: '/opt/kitman' }],
+                  env: {},
+                  harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+                  kitman: '/opt/kitman/kitman'
+                }),
+              budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+              image: kitmanTestImage,
+              snapshots: owner => {
+                seenOwners.push(owner)
+
+                return {
+                  find: () => Effect.succeed(snapshot),
+                  withCheckout: true,
+                  refused: () => Effect.void,
+                  unusable: () => Effect.void,
+                  used: () => Effect.void
+                }
+              }
+            }
+
+            const request = withLaunch(
+              {
+                brief: { ...brief, harness: 'claude' },
+                session: {
+                  id: 'session-1',
+                  configDir,
+                  workspaceRestored: options.resumed === true,
+                  notes: ['existing note']
+                }
+              },
+              {
+                workspace: {
+                  path: yield* fs.makeTempDirectoryScoped(),
+                  repoBindingId: 'repo-1',
+                  ...(options.expectsPostgres === true ? { expectsPostgres: true } : undefined)
+                },
+                sandbox: { backend: 'vm', policy: srtPolicy({ hosts: [] }) },
+                executionTimeoutMs: 1_000
+              }
+            )
+
+            yield* executeWith(
+              core,
+              {
+                ...request,
+                attempt: {
+                  ...request.attempt,
+                  attempt: { ...request.attempt.attempt, workspaceId: 'ws-99' }
+                }
+              },
+              { sandboxBackends: ['vm'], environments }
+            ).pipe(
+              Effect.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromEnv({ env: { PATH: directory, ANTHROPIC_API_KEY: 'sk-ant-runner-key-planted' } })
+                )
+              )
+            )
+
+            return {
+              seenOwners,
+              sent: encodeUnknownJsonStringSync(sentTexts(core))
+            }
+          }).pipe(Effect.scoped)
+
+        const readyNew = yield* runWithPostgres({ expectsPostgres: true, withSnapshotPostgres: true })
+        expect(readyNew.seenOwners).toEqual([{ workspaceId: 'ws-99', repoBindingId: 'repo-1' }])
+        expect(readyNew.sent).toContain('existing note')
+        expect(readyNew.sent).toContain('POSTGRES_URL')
+        expect(readyNew.sent).toContain('ready')
+
+        const readyResumed = yield* runWithPostgres({
+          expectsPostgres: true,
+          withSnapshotPostgres: true,
+          resumed: true
+        })
+
+        expect(readyResumed.sent).toContain('existing note')
+        expect(readyResumed.sent).toContain('POSTGRES_URL')
+        expect(readyResumed.sent).toContain('ready')
+
+        const degraded = yield* runWithPostgres({ expectsPostgres: true, withSnapshotPostgres: false })
+        expect(degraded.sent).toContain('existing note')
+        expect(degraded.sent).toContain('no healthy Postgres')
+
+        const undeclared = yield* runWithPostgres({ expectsPostgres: false, withSnapshotPostgres: true })
+        expect(undeclared.sent).toContain('existing note')
+        expect(undeclared.sent).not.toContain('POSTGRES_URL')
+        expect(undeclared.sent).not.toContain('no healthy Postgres')
+      }).pipe(Effect.provide(BunServices.layer))
   )
 
   it.live("gives Claude Code in srt the Runner's CLAUDE_CODE_OAUTH_TOKEN unchanged, and no copy of a login", () =>
@@ -4733,4 +5072,16 @@ describe('the wrapper that trusts the workspace’s mise config', () => {
       expect(yield* trustedWith(undefined)).toBe('/runner/runs/a')
     })
   )
+})
+
+describe('an agent whose Runner restarted', () => {
+  it.each([
+    { name: 'works on its first turn', state: 'live', status: { state: 'working' }, turn: 0, is: true },
+    { name: 'waits after a turn', state: 'live', status: { state: 'idle' }, turn: 1, is: true },
+    { name: 'was not given its brief yet', state: 'live', status: { state: 'idle' }, turn: 0, is: false },
+    { name: 'has not said anything yet', state: 'live', status: null, turn: 0, is: false },
+    { name: 'has ended', state: 'exited', status: { state: 'idle' }, turn: 1, is: false }
+  ] as const)('is at work in its terminal: $is, when it $name', ({ is, ...terminal }) => {
+    expect(isAtWork(terminal)).toBe(is)
+  })
 })

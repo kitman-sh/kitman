@@ -10,22 +10,35 @@ import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckou
 import { RepositoryConfigInvalid } from './errors'
 import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
 import {
+  anchorCommand,
+  anchorDeployCommand,
+  anchorExtendedPaths,
   extendsCache,
   fetchExtended,
   isMovable,
   locateConfig,
   parseExtendsEntry,
+  rejectPresetPaths,
+  repositoryKeyPath,
   resolveExtended,
   type ResolvedRepositoryConfig
 } from './extends'
-import { RepositoryConfigFile, RepositoryProfile, undefinedCommandAccess, type RepositoryDeployCommand } from './schema'
+import {
+  RepositoryConfigFile,
+  RepositoryProfile,
+  undefinedCommandAccess,
+  type RepositoryCommand,
+  type RepositoryDeployCommand
+} from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
 export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from './discover'
 
 export { RepositoryConfigInvalid } from './errors'
 
-export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './extends'
+export { repositoryKeyPath, type RepositoryProfileSources, type ResolvedRepositoryConfig } from './extends'
+
+export { ExtendsFetchTries } from './extends'
 
 export { EvaluationTime, repositorySdkModule } from './sandbox'
 
@@ -164,22 +177,6 @@ const evaluatedValue = (text: string) =>
 
 const issueFormatter = SchemaIssue.makeFormatterStandardSchemaV1()
 
-const identifier = /^[A-Za-z_$][\w$]*$/u
-
-/** The key path the guest also writes: `checks["unit.api"].directory`, `sandbox.services[0].kind`. */
-export const repositoryKeyPath = (path: readonly PropertyKey[]) =>
-  path.reduce<string>((joined, key) => {
-    if (Predicate.isNumber(key)) return `${joined}[${key}]`
-
-    const name = String(key)
-
-    return Predicate.isString(key) && identifier.test(name)
-      ? joined === ''
-        ? name
-        : `${joined}.${name}`
-      : `${joined}[${JSON.stringify(name)}]`
-  }, '')
-
 /** What a value that does not decode gets wrong, each naming its key path. */
 export const refusals = (error: Schema.SchemaError) => [
   ...new Set(
@@ -247,6 +244,7 @@ const requireNoCycle = (visited: readonly Located[], next: Located) => {
 const resolveConfig = (
   cache: string,
   located: Located,
+  consumerDir: string,
   chain: readonly Located[]
 ): Effect.Effect<
   ResolvedRepositoryConfig,
@@ -256,9 +254,21 @@ const resolveConfig = (
   Effect.gen(function* () {
     const path = yield* Path.Path
 
-    const own = yield* evaluateFile(located.root, located.file).pipe(
+    const evaluated = yield* evaluateFile(located.root, located.file).pipe(
       Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
     )
+
+    const own = yield* (
+      located.source !== undefined
+        ? rejectPresetPaths(evaluated)
+        : chain.length === 0
+          ? Effect.succeed(evaluated)
+          : anchorExtendedPaths(evaluated, {
+              checkout: located.root,
+              declaringDir: path.dirname(located.file),
+              consumerDir
+            })
+    ).pipe(Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`)))
 
     const extended: ResolvedRepositoryConfig[] = []
 
@@ -288,7 +298,7 @@ const resolveConfig = (
 
       yield* requireNoCycle(visited, next)
 
-      extended.push(yield* resolveConfig(cache, next, visited))
+      extended.push(yield* resolveConfig(cache, next, consumerDir, visited))
     }
 
     return resolveExtended(own, located.label, extended)
@@ -329,6 +339,7 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
     const resolved = yield* resolveConfig(
       cache,
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      path.dirname(entry),
       []
     ).pipe(Effect.mapError(fail))
 
@@ -360,9 +371,12 @@ type DeployDeclaration = { readonly command: RepositoryDeployCommand } | { reado
  */
 const deployDeclaration = (
   located: Located,
+  consumerDir: string,
   chain: readonly Located[]
 ): Effect.Effect<DeployDeclaration | undefined, string, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
+    const path = yield* Path.Path
+
     const own = yield* evaluateFile(located.root, located.file).pipe(
       Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
     )
@@ -381,13 +395,22 @@ const deployDeclaration = (
 
         yield* requireNoCycle(visited, next)
 
-        return yield* deployDeclaration(next, visited)
+        return yield* deployDeclaration(next, consumerDir, visited)
       })
     )
 
-    return own.commands?.deploy === undefined
-      ? inherited.find(declaration => declaration !== undefined)
-      : { command: own.commands.deploy }
+    if (own.commands?.deploy === undefined) return inherited.find(declaration => declaration !== undefined)
+
+    const command =
+      chain.length === 0
+        ? own.commands.deploy
+        : yield* anchorDeployCommand(own.commands.deploy, {
+            checkout: located.root,
+            declaringDir: path.dirname(located.file),
+            consumerDir
+          }).pipe(Effect.mapError(reason => `${located.label}: ${reason}`))
+
+    return { command }
   })
 
 /**
@@ -402,6 +425,7 @@ export const listedDeployFiles = (root: string, file: string) =>
 
     const declared = yield* deployDeclaration(
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      path.dirname(entry),
       []
     ).pipe(Effect.mapError(fail))
 
@@ -416,6 +440,89 @@ export const listedDeployFiles = (root: string, file: string) =>
     const { directory, files = [] } = declared.command
 
     return { files, ...(directory === undefined ? undefined : { directory }) }
+  })
+
+/** Where a config's `release` command comes from: a config of the checkout, or an entry it extends from `elsewhere`. */
+type ReleaseDeclaration = { readonly command: RepositoryCommand } | { readonly elsewhere: string }
+
+/**
+ * Where the `release` command of the config at `located` comes from, as `resolveConfig` merges it. It reads every
+ * config of the checkout that one extends, and none from elsewhere, whose pinned entry says what it is.
+ */
+const releaseDeclaration = (
+  located: Located,
+  consumerDir: string,
+  chain: readonly Located[]
+): Effect.Effect<ReleaseDeclaration | undefined, string, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    const own = yield* evaluateFile(located.root, located.file).pipe(
+      Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
+    )
+
+    const visited = [...chain, located]
+
+    const inherited = yield* Effect.forEach(own.extends ?? [], entry =>
+      Effect.gen(function* () {
+        const source = yield* parseExtendsEntry(entry)
+
+        if (isMovable(source))
+          return yield* Effect.fail(`it extends ${entry}, a tag, which can move; pin it to a commit`)
+
+        if (source.kind !== 'relative') return { elsewhere: entry }
+        const next = yield* locateRelative(located, entry)
+
+        yield* requireNoCycle(visited, next)
+
+        return yield* releaseDeclaration(next, consumerDir, visited)
+      })
+    )
+
+    if (own.commands?.release === undefined) return inherited.find(declaration => declaration !== undefined)
+
+    const command =
+      chain.length === 0
+        ? own.commands.release
+        : yield* anchorCommand(own.commands.release, 'release', {
+            checkout: located.root,
+            declaringDir: path.dirname(located.file),
+            consumerDir
+          }).pipe(Effect.mapError(reason => `${located.label}: ${reason}`))
+
+    return { command }
+  })
+
+/**
+ * The `commands.release` command the config at `file`, a path in the checkout at `root`, declares (including through
+ * relative `extends`). Returns `undefined` when no `commands.release` is declared, and fails when it may come from a
+ * source outside the checkout that is not read here.
+ */
+export const declaredReleaseCommand = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const { checkout, entry } = yield* openCheckout(root, file)
+    const fail = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+
+    const declared = yield* releaseDeclaration(
+      { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      path.dirname(entry),
+      []
+    ).pipe(Effect.mapError(fail))
+
+    if (declared === undefined) return undefined
+
+    if ('elsewhere' in declared)
+      return yield* fail(
+        `its release command may come from ${declared.elsewhere}, which Kitman does not read here; declare commands.release in this repository`
+      )
+
+    return Predicate.isString(declared.command)
+      ? { command: declared.command }
+      : {
+          command: declared.command.command,
+          ...(declared.command.directory === undefined ? undefined : { directory: declared.command.directory })
+        }
   })
 
 /** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */

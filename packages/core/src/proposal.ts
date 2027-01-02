@@ -1,8 +1,12 @@
+import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as SchemaIssue from 'effect/SchemaIssue'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
+import type { FactPredicate } from './facts'
 import { ActorType, Id, Timestamp } from './common'
 import { DecisionScopeType } from './decision'
+import { AgentEfforts } from './loop-layers'
 import { isDate } from './schema'
 
 export const ProposalStatuses = [
@@ -28,6 +32,9 @@ export const ProposalTargetTypes = [
   'memory',
   'kit',
   'agent_environment_policy',
+  'agent_rule',
+  'model_profile',
+  'classifier',
   'decision',
   'task',
   'team_context',
@@ -70,6 +77,10 @@ const ProposalRenderedDiffRefKinds = [
   'loop',
   'agent',
   'agent_environment_policy',
+  'agent_rule',
+  'model_profile',
+  'classifier',
+  'experiment',
   'decision',
   'task',
   'team_context',
@@ -208,6 +219,132 @@ export const MissionProposalDiff = Schema.Struct({
   targetDate: Schema.optionalKey(Schema.String.check(isDate))
 })
 
+// Leaf mirrors of ModelProfile / AgentRule schemas so proposal.ts stays acyclic
+// (loop.ts imports ProposalApprovalPolicy from proposal.ts, while runner.ts imports loop.ts).
+const ProposalModelChoiceOwner = Schema.Struct({
+  workspaceId: Id,
+  teamId: Schema.optionalKey(Id)
+})
+
+const ProposalModelProfileName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(80),
+  Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)
+)
+
+const ProposalModelProfileHarness = Schema.Literals(['claude', 'codex', 'pi', 'opencode', 'antigravity'])
+
+const ProposalAgentRuleIdentifier = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
+
+const ProposalAgentRuleAgentMatch = Schema.Union([
+  ProposalAgentRuleIdentifier,
+  Schema.Array(ProposalAgentRuleIdentifier).check(Schema.isMinLength(1))
+])
+
+const ProposalAgentRuleFactPredicate: Schema.Codec<FactPredicate> = Schema.declareConstructor<FactPredicate>()(
+  [],
+  () => (value, _self, options) =>
+    isRecord(value)
+      ? // SAFETY: full closed-operator validation runs via AgentRuleFactPredicate / validateAgentRuleMatchIn.
+        Effect.succeed(value as FactPredicate)
+      : Effect.fail(new SchemaIssue.InvalidValue({ message: 'FactPredicate must be an object' }, value, options)),
+  {
+    expected: 'AgentRuleFactPredicate',
+    toJsonSchema: () => ({
+      type: 'object',
+      description: 'Closed typed FactPredicate over platform, work.*, and tag.* Facts.'
+    })
+  }
+)
+
+const ProposalAgentRuleMatch = Schema.Struct({
+  agent: Schema.optionalKey(ProposalAgentRuleAgentMatch),
+  role: Schema.optionalKey(ProposalAgentRuleIdentifier),
+  loop: Schema.optionalKey(ProposalAgentRuleIdentifier),
+  facts: Schema.optionalKey(ProposalAgentRuleFactPredicate)
+})
+
+const ProposalAgentRuleInlineChoice = Schema.Struct({
+  harness: ProposalModelProfileHarness,
+  model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts))
+})
+
+const ProposalAgentRuleCandidate = Schema.Union([ProposalModelProfileName, ProposalAgentRuleInlineChoice])
+
+const ProposalAgentRuleSkillsPatch = Schema.Struct({
+  add: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)))),
+  remove: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))))
+})
+
+const ProposalAgentRuleInstructionPatch = Schema.Struct({
+  section: Schema.String.check(Schema.isPattern(/^## \S[^\r\n]*$/u), Schema.isMaxLength(200)),
+  mode: Schema.Literals(['append', 'replace']),
+  text: Schema.String.check(Schema.isMaxLength(20_000))
+})
+
+const ProposalAgentRuleSet = Schema.Struct({
+  candidates: Schema.optionalKey(Schema.Array(ProposalAgentRuleCandidate).check(Schema.isMinLength(1))),
+  effort: Schema.optionalKey(Schema.Literals(AgentEfforts)),
+  skills: Schema.optionalKey(ProposalAgentRuleSkillsPatch),
+  instructions: Schema.optionalKey(Schema.Array(ProposalAgentRuleInstructionPatch).check(Schema.isMinLength(1)))
+})
+
+/** Proposed fields for revising an existing Model Profile; omitted fields remain unchanged, `null` clears optional fields. */
+export const ModelProfileProposalFields = Schema.Struct({
+  harness: Schema.optionalKey(ProposalModelProfileHarness),
+  model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  effort: Schema.optionalKey(Schema.NullOr(Schema.Literals(AgentEfforts))),
+  contextWindow: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))))
+})
+
+/** A proposed Model Profile revision pinned to `baseRevision` (ADR-0145). */
+export const ModelProfileProposalDiff = Schema.Struct({
+  owner: ProposalModelChoiceOwner,
+  profileId: Id,
+  name: ProposalModelProfileName,
+  baseRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  fields: ModelProfileProposalFields,
+  /** Optional Experiment provenance that produced this Proposal. */
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  qualifies: Schema.optionalKey(Schema.Boolean),
+  source: Schema.optionalKey(Schema.Literals(['auto', 'manual']))
+})
+
+/** A proposed Agent Rule revision (or new rule when `ruleId` is omitted and `baseRevision` is 0) (ADR-0145). */
+export const AgentRuleProposalDiff = Schema.Struct({
+  owner: ProposalModelChoiceOwner,
+  ruleId: Schema.optionalKey(Id),
+  match: ProposalAgentRuleMatch,
+  baseRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  set: ProposalAgentRuleSet,
+  /** Optional Experiment provenance that produced this Proposal. */
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  qualifies: Schema.optionalKey(Schema.Boolean),
+  source: Schema.optionalKey(Schema.Literals(['auto', 'manual']))
+}).check(
+  Schema.makeFilter(
+    diff => diff.ruleId !== undefined || diff.baseRevision === 0 || 'baseRevision must be 0 when ruleId is omitted',
+    { expected: 'baseRevision to be 0 when ruleId is omitted' }
+  )
+)
+
+/** A proposed Classifier revision setting the model stage to `live`, pinned to `baseRevision` (ADR-0145). */
+export const ClassifierProposalDiff = Schema.Struct({
+  owner: ProposalModelChoiceOwner,
+  classifierId: Id,
+  name: ProposalModelProfileName,
+  baseRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  mode: Schema.Literal('live'),
+  /** Optional Experiment provenance that produced this Proposal. */
+  experimentId: Schema.optionalKey(Id),
+  arm: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  qualifies: Schema.optionalKey(Schema.Boolean),
+  source: Schema.optionalKey(Schema.Literals(['auto', 'manual']))
+})
+
 export const ProposalPayload = Schema.Struct({
   memory: Schema.optionalKey(ProposalSafeMetadata),
   kit: Schema.optionalKey(ProposalSafeMetadata),
@@ -217,6 +354,9 @@ export const ProposalPayload = Schema.Struct({
   kit_activation: Schema.optionalKey(ProposalSafeMetadata),
   kit_trust_policy: Schema.optionalKey(ProposalSafeMetadata),
   agent_environment_policy: Schema.optionalKey(ProposalSafeMetadata),
+  agent_rule: Schema.optionalKey(AgentRuleProposalDiff),
+  model_profile: Schema.optionalKey(ModelProfileProposalDiff),
+  classifier: Schema.optionalKey(ClassifierProposalDiff),
   decision: Schema.optionalKey(ProposalSafeMetadata),
   task: Schema.optionalKey(ProposalSafeMetadata),
   team_context: Schema.optionalKey(ProposalSafeMetadata),
@@ -476,6 +616,14 @@ type ProposalRenderedDiffRefKind = (typeof ProposalRenderedDiffRefKind)['Type']
 export type ProposalPayload = (typeof ProposalPayload)['Type']
 
 export type MissionProposalDiff = (typeof MissionProposalDiff)['Type']
+
+export type ModelProfileProposalFields = (typeof ModelProfileProposalFields)['Type']
+
+export type ModelProfileProposalDiff = (typeof ModelProfileProposalDiff)['Type']
+
+export type AgentRuleProposalDiff = (typeof AgentRuleProposalDiff)['Type']
+
+export type ClassifierProposalDiff = (typeof ClassifierProposalDiff)['Type']
 
 export type ProposalSafeMetadata = (typeof ProposalSafeMetadata)['Type']
 

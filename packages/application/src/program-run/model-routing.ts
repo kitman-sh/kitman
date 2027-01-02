@@ -285,19 +285,27 @@ export interface ResolveRunStepRoutingInput {
   readonly needs?: StepNeeds | undefined
 }
 
+/** Loads the Workspace's model routing policy (including accepted data-training providers). */
+export const loadWorkspaceModelRoutingPolicy = (
+  tx: Transaction,
+  workspaceId: string
+): Effect.Effect<WorkspaceModelRoutingPolicy, Error> =>
+  Effect.map(
+    tx
+      .select({ metadata: organizations.metadata })
+      .from(organizations)
+      .where(eq(organizations.id, workspaceId))
+      .limit(1),
+    ([org]) => workspaceModelRouting(org?.metadata)
+  )
+
 /** Loads Workspace policy, prior Run attempts, and repo markers to resolve dynamic model choices for a Step. */
 export const resolveRunStepRouting = (
   tx: Transaction,
   input: ResolveRunStepRoutingInput
 ): Effect.Effect<RouteModelChoicesResult, Error> =>
   Effect.gen(function* () {
-    const [org] = yield* tx
-      .select({ metadata: organizations.metadata })
-      .from(organizations)
-      .where(eq(organizations.id, input.run.workspaceId))
-      .limit(1)
-
-    const policy = workspaceModelRouting(org?.metadata)
+    const policy = yield* loadWorkspaceModelRoutingPolicy(tx, input.run.workspaceId)
 
     const relatedRunIds = [
       input.run.id,

@@ -223,6 +223,7 @@ describe.concurrent('agentStepExecutor reply turns', () => {
 
       const parkedStep: ParkedStep = {
         environment: 'environment-1',
+        isWorking: false,
         sessionId: 'session-1',
         checkout: { revision, tree },
         home: '/root',

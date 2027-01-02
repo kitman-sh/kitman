@@ -46,7 +46,7 @@ import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
 import { missionLandMergedIn } from './mission-land-merged'
 import { ancestorDepth } from './mission-of-run'
-import { currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
+import { classifierAttempt, currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
 import { branchSyncEndedIn } from './branch-sync-records'
 import { pmRunEndedIn } from './pm'
 
@@ -434,7 +434,7 @@ const laterAttempts = alias(stepAttempts, 'later_attempts')
 const earlierAttempts = alias(stepAttempts, 'earlier_attempts')
 
 /** The Steps of the Run whose latest attempt failed, as `missingParts` reads them. */
-const failedStepsOf = (tx: Transaction, run: RunRow) => {
+export const failedStepsOf = (tx: Transaction, run: RunRow) => {
   const settledAt = run.completedAt ?? run.updatedAt
 
   return tx
@@ -452,6 +452,7 @@ const failedStepsOf = (tx: Transaction, run: RunRow) => {
         eq(stepAttempts.runId, run.id),
         isNotNull(stepAttempts.deferredName),
         not(unstartedJudge),
+        not(classifierAttempt),
         eq(stepAttempts.status, 'failed'),
         sql`not exists (select 1 from ${stepAttempts} as ${sql.identifier('later_attempts')} where ${laterAttempts.runId} = ${stepAttempts.runId} and ${laterAttempts.stepKey} = ${stepAttempts.stepKey} and ${laterAttempts.deferredName} is not null and (${laterAttempts.createdAt}, ${laterAttempts.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt}))`,
         sql`exists (select 1 from ${stepAttempts} as ${sql.identifier('earlier_attempts')} where ${earlierAttempts.runId} = ${stepAttempts.runId} and ${earlierAttempts.stepKey} = ${stepAttempts.stepKey} and ${earlierAttempts.deferredName} is not null and ${earlierAttempts.createdAt} < ${settledAt})`

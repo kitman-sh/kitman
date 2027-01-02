@@ -12,6 +12,7 @@ import {
   Conflict,
   comment,
   defineLoop,
+  deployTarget,
   dequeueChangeRequest,
   enqueueChangeRequest,
   EpicDelivery,
@@ -75,7 +76,9 @@ import { ConductorInput, SettledFinding } from './conductor-input'
 import { clipDecisionText, decisionTable, maxDecisionActionLength } from './decision-table'
 import { SurfaceLook } from './look'
 import { epicOf, ownDeliveryTarget } from './delivery'
-import { isGrantRefusal } from './delivery-grant-refusal'
+import { isGrantRefusal, mergeGrantFallback } from './delivery-grant-refusal'
+import { defaultTarget } from './deploy'
+import { deployedByLine } from './deployed-by'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
@@ -2572,6 +2575,7 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
       })
 
     const context = yield* runContext
+    const fallback = mergeGrantFallback(charge.target, head, refused)
 
     const crRef = changeRequestRef(
       providerOf(context),
@@ -2580,7 +2584,7 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
     )
 
     const answer = yield* ask('merge-grant-fallback', {
-      question: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
+      question: fallback.prompt,
       body: [
         decisionTable(
           ['Field', 'Value'],
@@ -2602,8 +2606,8 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
         { id: 'wait', label: 'Wait', consequence: 'Leaves the merge to a person.' }
       ],
       recommendation: {
-        option: 'merge',
-        why: 'It passed everything a merge waits for; only the delivery grant is missing.'
+        option: fallback.recommended === 'Merge' ? 'merge' : 'wait',
+        why: fallback.recommendationReason
       },
       unanswered: { waits: true },
       humanOnly: true
@@ -2617,8 +2621,7 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
           charge,
           at,
           pipeline,
-          ready:
-            "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+          ready: fallback.ready
         })
     }
   })
@@ -2806,16 +2809,26 @@ export const released = step('released', {
         releasing.status !== 'gate_failed' &&
         releasing.status !== 'not_due' &&
         releasing.status !== 'nothing_to_release'
-      )
+      ) {
+        const deployed = yield* deployTarget('release-failed-target', { target: defaultTarget, revision }).pipe(
+          Effect.catchTag('StepFailed', () => Effect.undefined)
+        )
+
+        const later = deployed?.deployedBy
+
         yield* ask('release-failed', {
-          question: `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+          question: [
+            `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+            ...(later === undefined ? [] : [deployedByLine(later)])
+          ].join('\n\n'),
           body: [
             decisionTable(
               ['Field', 'Value'],
               [
                 ['Revision', revision],
                 ['Release status', releasing.status],
-                ['Reason', releasing.reason]
+                ['Reason', releasing.reason],
+                ...(later === undefined ? [] : [['Already deployed by', deployedByLine(later)]])
               ]
             )
           ],
@@ -2828,11 +2841,15 @@ export const released = step('released', {
           ],
           recommendation: {
             option: 'taken_over',
-            why: 'The merge is in, but production may not run it, or may be broken.'
+            why:
+              later === undefined
+                ? 'The merge is in, but production may not run it, or may be broken.'
+                : `${deployedByLine(later)} No retry is needed unless you want to inspect it.`
           },
           // No default: full auto runs unattended, and would take it at once and finish as merged.
           unanswered: { waits: true }
         })
+      }
 
       return {
         ...done(charge, at, fixRounds, 'merged', `Merged at ${revision}; Release: ${releasing.reason}`, revision),

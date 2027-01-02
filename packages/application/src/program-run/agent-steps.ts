@@ -1,5 +1,11 @@
 import {
   answerWords,
+  agentRuleClassifierNames,
+  agentRuleMatches,
+  choiceNeedsAcceptance,
+  classify,
+  classifierResultToFactValue,
+  ClassifierNeeds,
   claudeSubscriptionVariable,
   HarnessesInVm,
   HarnessKeyVariables,
@@ -8,6 +14,8 @@ import {
   harnessRunsInVm,
   JudgementNeeds,
   PiKeyProviders,
+  PinnedHarnessIds,
+  resolveAgentRules,
   choiceLaunch,
   createId,
   decodeJournalExit,
@@ -19,7 +27,12 @@ import {
   safeFailureSummary,
   SessionKeptHarnessIds,
   projectPlatformsOf,
+  withStepAttemptFact,
   type AgentChoice,
+  type ChoiceRecordClassifier,
+  type ClassifierWaitOutcome,
+  type FactSnapshot,
+  type FactValue,
   type PolicyLevel,
   type ProjectPlatform,
   type RunnerAppliedChange,
@@ -35,7 +48,9 @@ import {
   type HarnessHoldReason,
   type HarnessProviders,
   type HarnessSupply,
+  type HarnessUsageReading,
   type HarnessWayIn,
+  type LeftOutChoice,
   type VmLogins,
   type PassOverReason,
   type ProgramCrash,
@@ -57,12 +72,15 @@ import { overranReason } from '@kitman/core/step-time'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
+  experiments,
+  experimentSideAttempts,
   questionMessages,
   questions,
   repoBindings,
   runJournalDeferreds,
   runnerHarnessHolds,
   runners,
+  runnerWorkspaceAttachments,
   runs,
   runVerifications,
   stepAttempts,
@@ -87,6 +105,7 @@ import {
   not,
   notExists,
   notInArray,
+  notLike,
   or,
   sql,
   type SQL
@@ -94,10 +113,43 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
+import { listAgentRules } from '../agent-rule'
+import {
+  matchLiveExperiment,
+  resolveClassifierNeighbourExamplesArmIn,
+  toClassifierChoiceRecordArm,
+  type ClassifierExperimentArmResolution
+} from '../experiment'
+import { classificationInput } from '../classification-input'
+import { listClassifiers } from '../classifier'
+import { triggerRunClassificationsIn } from '../run-classifications'
+import { taskSimilarIn } from '../similar-task'
+import { readLatestTaskCorrections, toClassifyTaskInput } from '../task-classifier-corrections'
+import { isClassifierStep, readRunClassificationForStep } from './classifier-step'
+import {
+  buildClassifierProvenance,
+  inspectClassificationStepState,
+  modelResultFromRow,
+  waitedOutcomeForClassification,
+  wakeStepsWaitingOnClassificationSweepIn,
+  type ClassificationWaitClassifierEntry,
+  type ClassificationWaitState
+} from './classification-wait'
+import { rootRunCreatedAt } from './agent-step-unit'
+import { stepFacts } from '../facts'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
-import { declaredSecrets, resolveProgramAgent, runManifest } from '../loop-catalog'
+import { declaredSecrets, ownerKitSkillNames, resolveProgramAgentWithProvenance, runManifest } from '../loop-catalog'
+import { listModelProfiles } from '../model-profile'
+import {
+  buildChoiceClaim,
+  buildChoiceRecord,
+  createAgentStepAttempt,
+  freshChoiceRecord,
+  recordChoiceClaim
+} from './choice-record'
 import { insertAgentStepUnit, settleAgentStep, settleWorkUnit, type Transaction } from '../program-journal'
+import { emitAttemptEndedSignalsIn, supersedeAttemptTokenSignalsIn } from '../signal-producers'
 import {
   forgetCheckpoints,
   forgetFailedSessions,
@@ -109,10 +161,21 @@ import {
 } from '../step-checkpoints'
 import { failedRunner, lostEnvironment, recordLoss } from './lost-runners'
 import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
+import { enqueueLiveExperimentSideAttempts } from '../experiment-paired'
+import {
+  experimentStepPrefix,
+  isExperimentSideAttempt,
+  lockExperimentOfSideAttemptIn,
+  markExperimentSideAttemptRunningIn,
+  readExperimentSideAttemptOutputIn,
+  recordExperimentSideAttemptTokensIn
+} from '../experiment-side-attempts'
+import { evaluateAutoStopForExperimentIds } from '../experiment-verdicts'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { lockRuns, recordRunDisplays } from '../run-display-record'
 import { readSubscriptionsBlockedBy } from '../subscription-policy'
+import { tellOfRefusedLogin } from '../runner-people'
 import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import { agentStepNeedColumns } from '../runner-fit'
@@ -138,6 +201,7 @@ import {
   heldByClaim,
   inScope,
   inPool,
+  awaitsItsRunner,
   lapsedLease,
   requestedBy,
   requesterOf,
@@ -151,11 +215,18 @@ import {
   type EnvironmentClaim,
   holdUnlessItFits,
   offeredOutsideEnvironments,
-  sizeInEnvironment
+  sizeInEnvironment,
+  unitFitsAfterOutOfMemory
 } from './environment-room'
+import { recordOutOfMemory } from './out-of-memory'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { readDefinitionIn } from './surface-readings'
-import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
+import {
+  loadWorkspaceModelRoutingPolicy,
+  resolveRunStepRouting,
+  routedThatCanRun,
+  runnerMeetsFleetBestForAttempt
+} from './model-routing'
 import {
   firstPassedOver,
   hasUntriedChoice,
@@ -164,6 +235,7 @@ import {
   nextReset,
   passedOver,
   placedStepChoices,
+  recordHarnessUsage,
   refusedOffDefault,
   stepNeeds
 } from './quota-wait'
@@ -251,6 +323,8 @@ export interface AgentStepsStore {
       readonly domain?: WorkDomain
       /** `io` when left out, since an agent mostly waits on its model. */
       readonly resourceClass?: ResourceClass
+      /** The Loop's round number for this Step (positive integer), when declared. */
+      readonly round?: number
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /**
@@ -301,6 +375,10 @@ export interface AgentStepsStore {
       readonly leaseDurationSeconds?: number
       /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
       readonly finishedJudgement?: boolean
+      /** Claims an isolated Experiment side attempt instead of live work or Judgements. */
+      readonly experimentSideAttempt?: boolean
+      /** Defers queueing paired/shadow side attempts to the caller's `recordStepBrief` step (used by Runner service). */
+      readonly deferExperimentSideEnqueue?: boolean
       /** The Steps parked in an Environment the Runner has already, which are never held back for memory. */
       readonly carriesOn?: readonly string[] | undefined
       /** Takes back only a lease this claim already holds, never offered work. */
@@ -314,7 +392,9 @@ export interface AgentStepsStore {
     lease: ProgramLease,
     leaseDurationSeconds?: number,
     /** The Runner saw the Step's Harness start under this lease, `ranIn` and `wayIn` what it says. */
-    harnessStarted?: { readonly ranIn?: RunnerExecutionBackend; readonly wayIn?: HarnessWayIn }
+    harnessStarted?: { readonly ranIn?: RunnerExecutionBackend; readonly wayIn?: HarnessWayIn },
+    /** Latest rate-limit usage reading observed during this lease: only shares, windows, and times. */
+    usageReading?: HarnessUsageReading
   ) => Effect.Effect<
     {
       readonly settled: boolean
@@ -339,6 +419,11 @@ export interface AgentStepsStore {
     ranModel?: string,
     crashed?: ProgramCrash
   ) => Effect.Effect<void, Error>
+  /**
+   * Ends the lease of a Step whose agent works on in an Environment without its stopping Runner, to which alone the Step
+   * is offered again meanwhile.
+   */
+  readonly leaveAgentStep: (lease: ProgramLease) => Effect.Effect<void, Error>
   /** Steers waiting to be pushed into a StepAttempt's live Session. */
   readonly pendingSteers: (
     stepAttemptId: string
@@ -392,6 +477,8 @@ export interface AgentStepsStore {
           readonly tokens?: AttemptTokens
           /** The model the Harness ran, as its session named it. */
           readonly ranModel?: string
+          /** Latest rate-limit usage reading observed during this attempt. */
+          readonly usageReading?: HarnessUsageReading
         }
       | {
           readonly status: 'failed' | 'canceled'
@@ -408,6 +495,7 @@ export interface AgentStepsStore {
           readonly failureClass?: WorkUnitFailureClass
           readonly tokens?: AttemptTokens
           readonly ranModel?: string
+          readonly usageReading?: HarnessUsageReading
         }
   ) => Effect.Effect<void, Error>
 }
@@ -431,6 +519,10 @@ type StepClaimant = TeamReach &
     readonly bringsUpSurfaces?: boolean | undefined
     /** The Runner pushes finished work held for a person; otherwise it is offered none. */
     readonly pushesFinishedWork?: boolean | undefined
+    /** The Runner supports fenced tool-less mode (host-listed network + no workspace writes). */
+    readonly toollessMode?: boolean | undefined
+    /** Harnesses whose adapter on this Runner supports tool-less execution. */
+    readonly toollessHarnesses?: readonly string[] | undefined
     /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
     readonly readsProfiles?: boolean | undefined
     /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
@@ -697,8 +789,44 @@ const refusedSubscription = (
   )
 }
 
+type AwaitedClaim = Pick<StepClaimant, 'runnerId' | 'carriesOn'>
+
+/** More than a Runner takes a Step again before it follows the agent in it. */
+const earlierLeasesKept = 8
+
+/** The leases whose credential the agent of a Step that its Runner takes again may still use. */
+const leasesBefore = ({ attempt, unit }: LeasedAgentStep) => {
+  const earlier = attempt.launchJson?.earlierLeases ?? []
+
+  return unit.leaseId === null || unit.fencingToken === null
+    ? earlier
+    : [...earlier, { leaseId: unit.leaseId, fencingToken: unit.fencingToken }].slice(-earlierLeasesKept)
+}
+
+const withEarlierLeases = (
+  launch: ProgramStepLaunch,
+  earlierLeases: ProgramStepLaunch['earlierLeases']
+): ProgramStepLaunch => {
+  const { earlierLeases: _earlierLeases, ...kept } = launch
+
+  return earlierLeases === undefined || earlierLeases.length === 0 ? kept : { ...kept, earlierLeases }
+}
+
+/** Whether the Runner takes again the Step whose agent works on in its Environment. */
+export const takesAgain = ({ runnerId, carriesOn = [] }: AwaitedClaim, now: Date) =>
+  carriesOn.length === 0
+    ? sql<boolean>`false`
+    : sql<boolean>`(${and(eq(workUnits.leaseOwnerId, runnerId), inArray(workUnits.id, [...carriesOn]), awaitsItsRunner(now))})`
+
+/** Its own Runner, which says what its Environments hold, holds none for the Step any more. */
+const lostItHere = ({ runnerId, carriesOn }: AwaitedClaim) =>
+  carriesOn === undefined
+    ? sql`false`
+    : and(eq(workUnits.leaseOwnerId, runnerId), notInArray(workUnits.id, [...carriesOn]))
+
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
-  const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
+  const toolless = sql`(${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL OR (${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`
+  const classifierStep = sql`((${stepAttempts.launchJson}->>'toolless')::boolean IS TRUE)`
   const platforms = projectPlatformsOf(input)
 
   const inProject = (where: SQL | undefined) =>
@@ -717,6 +845,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     and(not(agentStepNeedColumns.finishedWork), inProject(eq(runs.sandbox, sandbox)))
 
   const suppliesWhere = (when: SQL | undefined, chosen: StepNeeds) => [
+    { when: and(when, classifierStep), supply: harnessesThatCanRun(input, { ...chosen, ...ClassifierNeeds }) },
     { when: and(when, toolless), supply: harnessesThatCanRun(input, { ...chosen, ...JudgementNeeds }) },
     { when: and(when, forcedIntoSrt), supply: harnessesThatCanRun(input, { ...chosen, srt: true }) }
   ]
@@ -740,6 +869,50 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     refusedSubscription(q, input, { forcedIntoSrt, startedIn }),
     refusedWithoutKey(input, { forcedIntoSrt, startedIn, requiresSandbox })
   )
+
+  const ownerUserId = input.vmLogins?.ownerUserId
+  const recordedLoginsList = input.vmLogins?.recorded ?? []
+  const waysInMap = new Map(Object.entries(input.vmLogins?.waysIn ?? {}))
+
+  const vmActive =
+    input.vmLogins === undefined
+      ? sql`false`
+      : and(
+          sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
+          sql`NOT ${agentStepNeedColumns.finishedWork}`,
+          sql`NOT ${agentStepNeedColumns.onSubscription}`,
+          sql`(${forcedIntoSrt}) IS NOT TRUE`,
+          input.vmLogins.onlyForVmRuns === true ? startedIn('vm') : not(startedIn('current') ?? sql`false`)
+        )
+
+  const vmWayInCases = HarnessesInVm.flatMap(harness => {
+    const ways = waysInMap.get(harness) ?? []
+    const hasSub = ways.includes('subscription')
+    const hasKey = ways.includes('api_key')
+
+    if (!hasSub && !hasKey) return []
+    const ownerCanSub = hasSub && ownerUserId !== undefined && recordedLoginsList.includes(harness)
+
+    return [
+      sql`WHEN launch.harness = ${harness} AND ${bringsKeyFor(harness)} THEN 'api_key'::text`,
+      ...(ownerCanSub
+        ? [
+            sql`WHEN launch.harness = ${harness} AND ${requestedBy(q, workUnits.runId, ownerUserId)} THEN 'subscription'::text`
+          ]
+        : []),
+      ...(hasKey ? [sql`WHEN launch.harness = ${harness} THEN 'api_key'::text`] : [])
+    ]
+  })
+
+  const vmWayIn =
+    vmWayInCases.length === 0
+      ? sql`NULL::text`
+      : sql`CASE WHEN ${vmActive} THEN CASE ${sql.join(vmWayInCases, sql` `)} ELSE NULL::text END ELSE NULL::text END`
+
+  const stepWayInSql = sql`CASE
+    WHEN NOT ${agentStepNeedColumns.finishedWork} AND ${agentStepNeedColumns.subscriptionsBlockedBy} IS NOT NULL THEN 'api_key'::text
+    ELSE ${vmWayIn}
+  END`
 
   // A released attempt resumes on what it launched; one whose Runner was lost is retried, and chooses again.
   const launchableChoices = sql`
@@ -788,6 +961,11 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
           AND ${runnerHarnessHolds.until} > ${now}
           AND ${runnerHarnessHolds.harness} = launch.harness
           AND ${runnerHarnessHolds.model} = launch.model
+          AND (
+            ${runnerHarnessHolds.wayIn} IS NULL
+            OR (${stepWayInSql}) IS NULL
+            OR ${runnerHarnessHolds.wayIn} = (${stepWayInSql})
+          )
       )
       AND NOT EXISTS (
         SELECT 1
@@ -812,12 +990,19 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
     isNull(stepAttempts.captureJson),
+    isNull(stepAttempts.waitingFor),
     inPool(input.pool),
     reachedWorkUnit(q, input, true),
     inScope(sql`${stepAttempts.workspaceId}`, input),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-    notExists(parkedOnQuestion(q)),
-    sql`EXISTS (SELECT 1 ${launchableChoices})`,
+    or(
+      takesAgain(input, now),
+      and(
+        or(not(awaitsItsRunner(now)), lostItHere(input)),
+        notExists(parkedOnQuestion(q)),
+        sql`EXISTS (SELECT 1 ${launchableChoices})`
+      )
+    ),
     or(
       sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
       forcedIntoSrt,
@@ -825,6 +1010,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         ? sql`false`
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
+    or(needsNoEnvironment, unitFitsAfterOutOfMemory(input, 'agents', startedIn('vm'))),
     // None of these runs in `vm`, as `agentStepRunSandbox` says of them.
     not(and(startedIn('vm'), or(requiresSandbox, agentStepNeedColumns.onSubscription, forcedIntoSrt)) ?? sql`false`),
     offeredOutsideEnvironments(input, 'agents', {
@@ -847,7 +1033,12 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
 
 /** An agent Step of a Run still going, which this Runner can run. */
 export const offeredStep = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
-  and(offeredAttempt(q, input, now), claimableRun(q, workUnits.runId, input), unpausedRun(workUnits.runId))
+  and(
+    offeredAttempt(q, input, now),
+    notLike(stepAttempts.deferredName, `${experimentStepPrefix}%`),
+    claimableRun(q, workUnits.runId, input),
+    or(takesAgain(input, now), unpausedRun(workUnits.runId))
+  )
 
 /** A completed Run's final Judgement: it moves no Run forward, so it comes after all that does. */
 export const offeredFinishedJudgement = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
@@ -859,12 +1050,43 @@ export const offeredFinishedJudgement = (q: Pick<Transaction, 'select'>, input: 
 
 const captureGivenBack = 'Its Runner gave the capture back before it finished, so it starts again'
 
+/** An isolated Experiment side attempt: claimed only after live work and finished Judgements, while its Experiment runs. */
+export const offeredExperimentSideAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
+  and(
+    offeredAttempt(q, input, now),
+    like(stepAttempts.deferredName, `${experimentStepPrefix}%`),
+    claimableRun(q, workUnits.runId, input, [
+      'pending',
+      'running',
+      'blocked',
+      'completed',
+      'failed',
+      'canceled',
+      'expired'
+    ]),
+    exists(
+      q
+        .select({ id: experiments.id })
+        .from(experiments)
+        .where(
+          and(
+            eq(experiments.id, sql`${stepAttempts.launchJson}->'experimentSide'->>'experimentId'`),
+            eq(experiments.workspaceId, stepAttempts.workspaceId),
+            eq(experiments.status, 'running'),
+            isNull(experiments.deletedAt)
+          )
+        )
+    )
+  )
+
 export const agentStepsStore = ({
   db,
   noticed,
   objects,
   redactorFor,
-  storedFailureSummary
+  redactorForIn,
+  storedFailureSummary,
+  similarService
 }: StoreContext): AgentStepsStore => ({
   startAgentStep: (lease, launch) =>
     db.transaction(tx =>
@@ -893,7 +1115,23 @@ export const agentStepsStore = ({
 
         if (launch.surfaces !== undefined && launch.surfaces.length > 0) yield* requireCapability(run, 'surfaces')
 
-        const checkout = run.repoBindingId === null ? 'none' : manifestOf(manifest ?? {}).checkout
+        if (launch.round !== undefined && (!Number.isSafeInteger(launch.round) || launch.round < 1))
+          return yield* new ApplicationError(
+            'step_refused',
+            `Step "${launch.step}" round must be a positive integer; got ${String(launch.round)}`
+          )
+
+        const resolvedAgent = yield* resolveProgramAgentWithProvenance(tx, {
+          workspaceId: run.workspaceId,
+          teamId: run.teamId ?? undefined,
+          pinnedVersionId: run.kitVersionId,
+          agent: launch.agentId
+        })
+
+        const agent = resolvedAgent?.agent
+        const isToolless = agent?.toolless === true && (agent.tools === undefined || agent.tools.length === 0)
+
+        const checkout = isToolless || run.repoBindingId === null ? 'none' : manifestOf(manifest ?? {}).checkout
 
         // A clean merge is delivered before any conflict of the change is settled.
         if (launch.applyChange !== undefined && launch.mergeTarget !== undefined)
@@ -911,114 +1149,695 @@ export const agentStepsStore = ({
         const applyChange =
           launch.applyChange === undefined ? undefined : yield* changeToApply(tx, run, launch.step, launch.applyChange)
 
-        const agent = (yield* resolveProgramAgent(tx, {
-          workspaceId: run.workspaceId,
-          teamId: run.teamId ?? undefined,
-          pinnedVersionId: run.kitVersionId,
-          agent: launch.agentId
-        }))?.agent
-
         const earlier = yield* earlierRound(tx, run.id, launch.step)
-
-        const resolved =
-          earlier !== undefined && earlier.launchJson !== null
-            ? {
-                choices: launchChoices(earlier.launchJson),
-                domain: earlier.launchJson.domain,
-                routing: earlier.launchJson.routing
-              }
-            : yield* Effect.map(
-                resolveRunStepRouting(tx, {
-                  run,
-                  agent,
-                  agentId: launch.agentId,
-                  role: launch.role,
-                  explicitDomain: launch.domain
-                }).pipe(Effect.flatMap(routed => routedThatCanRun(launch.agentId, routed, {}))),
-                result => ({
-                  choices: result.choices,
-                  domain: result.provenance.domain,
-                  routing: result.provenance
-                })
-              )
-
-        const { choices, domain, routing } = resolved
+        const earlierLaunch = earlier !== undefined && earlier.launchJson !== null ? earlier.launchJson : undefined
+        const loopRound = earlierLaunch?.loopRound ?? launch.round
 
         const stepAttemptId = createId()
+        const attemptNumber = (earlier?.attempt ?? 0) + 1
 
         const surfaceSkills = yield* Effect.forEach(launch.surfaces ?? [], ref =>
           Effect.map(readDefinitionIn(tx, run.id, ref), definition => definition?.skills ?? [])
         )
 
-        const skills = [...new Set([...(agent?.skills ?? []), ...surfaceSkills.flat()])]
-
-        yield* tx.insert(stepAttempts).values({
+        const baseFacts = yield* stepFacts(tx, {
           id: stepAttemptId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          ...(run.taskId === null ? undefined : { taskId: run.taskId }),
           runId: run.id,
           stepKey: launch.step,
-          sequence: 0,
-          // The migrated table has no defaults for these.
-          required: true,
-          outputRejections: 0,
-          reviewEvidenceJson: [],
-          attempt: (earlier?.attempt ?? 0) + 1,
-          status: 'waiting',
-          inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
-          executionJson: { agent: { id: launch.agentId }, metadata: { role: launch.role } },
-          deferredName: launch.deferredName,
-          ...(launch.timeoutMillis === undefined || earlier === undefined
+          attempt: attemptNumber,
+          agentId: launch.agentId,
+          role: launch.role,
+          loopRound,
+          existingFacts: earlierLaunch?.facts
+        })
+
+        const ruleEvaluation =
+          earlierLaunch !== undefined
             ? undefined
-            : { deadlineAt: earlier.deadlineAt }),
-          checkout,
-          repoBindingId: run.repoBindingId,
-          branch: run.branch,
-          baseRevision: run.headRevision ?? (run.baseBranch === null ? null : `origin/${run.baseBranch}`),
-          launchJson: {
-            role: launch.role,
-            agentId: launch.agentId,
-            ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
-            ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
-            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
-            ...choiceLaunch(firstChoice(choices)),
-            choices,
-            ...(domain === undefined ? undefined : { domain }),
-            ...(routing === undefined ? undefined : { routing }),
-            ...recoveryState(earlier?.launchJson ?? null),
-            ...(agent?.network === undefined ? undefined : { network: agent.network }),
-            ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
-            ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
-            ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-            ...(skills.length === 0 ? undefined : { skills }),
-            ...(launch.secrets === undefined || launch.secrets.length === 0
+            : yield* Effect.gen(function* () {
+                const workspaceRules = (yield* listAgentRules(tx, { workspaceId: run.workspaceId })).items
+
+                const teamRules =
+                  run.teamId === null
+                    ? []
+                    : (yield* listAgentRules(tx, { workspaceId: run.workspaceId, teamId: run.teamId })).items
+
+                if (workspaceRules.length === 0 && teamRules.length === 0) return undefined
+
+                const target = {
+                  agent: {
+                    id: launch.agentId,
+                    extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                  },
+                  role: launch.role,
+                  loop: run.loopId
+                }
+
+                // Classification Steps (and any toolless Classifier Step) are never routed by `tag.*` Facts.
+                const skipTagFacts = launch.agentId === 'classifier' || isToolless
+
+                // Only run `classify` for Classifiers referenced by conditional rules considered for this Step.
+                const referencedClassifiers = new Set<string>()
+
+                if (!skipTagFacts) {
+                  for (const rule of [...workspaceRules, ...teamRules]) {
+                    if (rule.match.facts === undefined) continue
+
+                    if (!agentRuleMatches(rule.match, target)) continue
+
+                    for (const name of agentRuleClassifierNames(rule.match)) referencedClassifiers.add(name)
+                  }
+                }
+
+                const classifiedFacts: Record<string, FactValue> = {}
+                const classifierRecords: ChoiceRecordClassifier[] = []
+                const waitEntries: ClassificationWaitClassifierEntry[] = []
+                let pendingWaitingFor: string | null = null
+
+                if (referencedClassifiers.size > 0) {
+                  const available = (yield* listClassifiers(tx, {
+                    workspaceId: run.workspaceId,
+                    ...(run.teamId === null ? undefined : { teamId: run.teamId })
+                  })).items
+
+                  const labelsEntry = baseFacts['task.labels']
+
+                  const baseLabels =
+                    labelsEntry !== undefined && labelsEntry.status === 'known' && Array.isArray(labelsEntry.value)
+                      ? labelsEntry.value
+                      : undefined
+
+                  const taskCorrections =
+                    run.taskId === null ? undefined : yield* readLatestTaskCorrections(tx, run.taskId)
+
+                  let cachedRootRunCreatedAt: Date | undefined
+                  let classifierArmLoaded = false
+                  let classifierArm: ClassifierExperimentArmResolution | undefined
+
+                  const getClassifierArm = () =>
+                    Effect.gen(function* () {
+                      if (classifierArmLoaded) return classifierArm
+                      classifierArmLoaded = true
+
+                      const resolvedClassifier = yield* resolveProgramAgentWithProvenance(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId ?? undefined,
+                        pinnedVersionId: run.kitVersionId,
+                        agent: 'classifier'
+                      })
+
+                      classifierArm = yield* resolveClassifierNeighbourExamplesArmIn(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId,
+                        runId: run.id,
+                        taskId: run.taskId,
+                        target: {
+                          agent: {
+                            id: 'classifier',
+                            extendsChain: resolvedClassifier?.extendsChain ?? ['classifier']
+                          },
+                          role: resolvedClassifier?.agent.role ?? 'judge',
+                          loop: run.loopId
+                        },
+                        facts: baseFacts,
+                        now
+                      })
+
+                      return classifierArm
+                    })
+
+                  const getRootRunCreatedAt = () =>
+                    Effect.gen(function* () {
+                      if (cachedRootRunCreatedAt !== undefined) return cachedRootRunCreatedAt
+
+                      const [root] = yield* tx
+                        .select({ createdAt: sql<Date>`(${rootRunCreatedAt(run.id)})` })
+                        .from(runs)
+                        .where(eq(runs.id, run.id))
+                        .limit(1)
+
+                      cachedRootRunCreatedAt = root?.createdAt ?? run.createdAt
+
+                      return cachedRootRunCreatedAt
+                    })
+
+                  for (const classifier of available) {
+                    if (!referencedClassifiers.has(classifier.name)) continue
+
+                    const correction = taskCorrections?.get(classifier.id)
+
+                    const taskInput =
+                      baseLabels === undefined && correction === undefined
+                        ? undefined
+                        : toClassifyTaskInput(baseLabels ?? [], correction)
+
+                    const modelStage = classifier.stages.find(stage => stage.kind === 'model')
+                    const nonModelStages = classifier.stages.filter(stage => stage.kind !== 'model')
+
+                    const precheck =
+                      modelStage === undefined
+                        ? undefined
+                        : classify({ ...classifier, stages: nonModelStages }, baseFacts, taskInput)
+
+                    let stored: Effect.Success<ReturnType<typeof readRunClassificationForStep>> | undefined
+
+                    let exampleIds: readonly string[] = []
+                    let inputHash: string | undefined
+                    let baseInputHash: string | undefined
+                    let headSha: string | undefined
+                    let usesDiffExcerpt: boolean | undefined
+                    let classificationStepAttemptId: string | undefined
+                    let waitOutcome: ClassifierWaitOutcome | undefined
+                    let classifierChoiceArm: ReturnType<typeof toClassifierChoiceRecordArm> | undefined
+
+                    if (modelStage === undefined || precheck?.value.status === 'known') {
+                      waitOutcome = 'not_needed'
+                    } else {
+                      const redact = yield* redactorFor(run.id)
+                      const activeClassifierArm = yield* getClassifierArm()
+
+                      if (activeClassifierArm !== undefined) {
+                        classifierChoiceArm = toClassifierChoiceRecordArm(activeClassifierArm)
+                      }
+
+                      const snapshot = yield* classificationInput(tx, run, classifier, {
+                        redact,
+                        similar: similarService ?? taskSimilarIn(tx),
+                        ...(activeClassifierArm === undefined
+                          ? undefined
+                          : { neighbourExamples: activeClassifierArm.neighbourExamples !== 'off' })
+                      })
+
+                      exampleIds = snapshot.exampleIds
+
+                      inputHash = snapshot.inputHash
+                      baseInputHash = snapshot.baseInputHash
+                      headSha = snapshot.headSha
+                      usesDiffExcerpt = modelStage.inputs.includes('work.diff.excerpt')
+
+                      stored = yield* readRunClassificationForStep(tx, {
+                        runId: run.id,
+                        classifierId: classifier.id,
+                        classifierRevision: classifier.revision,
+                        inputHash: snapshot.inputHash,
+                        baseInputHash: snapshot.baseInputHash,
+                        headSha: snapshot.headSha,
+                        usesDiffExcerpt
+                      })
+
+                      if (stored === undefined) {
+                        waitOutcome = 'no_runner'
+                      } else if (stored.status === 'tags') {
+                        waitOutcome = 'cached'
+                      } else if (stored.status === 'unknown') {
+                        waitOutcome = stored.unknownReason === 'unsure' ? 'cached' : 'failed'
+                      } else if (stored.stepAttemptId === null) {
+                        waitOutcome = 'no_runner'
+                      } else {
+                        classificationStepAttemptId = stored.stepAttemptId
+
+                        const availability = yield* inspectClassificationStepState(tx, {
+                          classificationStepAttemptId: stored.stepAttemptId,
+                          now,
+                          waitingStep: {
+                            id: stepAttemptId,
+                            createdAt: now,
+                            rootRunCreatedAt: yield* getRootRunCreatedAt()
+                          }
+                        })
+
+                        if (availability === 'running' || availability === 'claimable') {
+                          if (pendingWaitingFor === null) pendingWaitingFor = stored.stepAttemptId
+                        } else if (availability === 'completed') {
+                          stored = yield* readRunClassificationForStep(tx, {
+                            runId: run.id,
+                            classifierId: classifier.id,
+                            classifierRevision: classifier.revision,
+                            inputHash: snapshot.inputHash,
+                            baseInputHash: snapshot.baseInputHash,
+                            headSha: snapshot.headSha,
+                            usesDiffExcerpt
+                          })
+                          waitOutcome = waitedOutcomeForClassification(stored)
+                        } else {
+                          waitOutcome = availability
+                        }
+                      }
+                    }
+
+                    waitEntries.push({
+                      classifierId: classifier.id,
+                      classifierName: classifier.name,
+                      classifierRevision: classifier.revision,
+                      ...(inputHash === undefined ? undefined : { inputHash }),
+                      ...(baseInputHash === undefined ? undefined : { baseInputHash }),
+                      ...(headSha === undefined ? undefined : { headSha }),
+                      ...(usesDiffExcerpt === undefined ? undefined : { usesDiffExcerpt }),
+                      ...(exampleIds.length === 0 ? undefined : { exampleIds: [...exampleIds] }),
+                      ...(classificationStepAttemptId === undefined ? undefined : { classificationStepAttemptId }),
+                      ...(waitOutcome === undefined ? undefined : { waitOutcome }),
+                      ...(classifierChoiceArm === undefined ? undefined : { arm: classifierChoiceArm })
+                    })
+
+                    const modelResult = modelResultFromRow(classifier, stored)
+                    const result = classify(classifier, baseFacts, taskInput, modelResult)
+
+                    classifiedFacts[`tag.${classifier.name}`] = classifierResultToFactValue(result)
+                    classifierRecords.push(
+                      buildClassifierProvenance(
+                        classifier,
+                        result,
+                        { inputHash, headSha, waitOutcome, exampleIds, arm: classifierChoiceArm },
+                        stored
+                      )
+                    )
+                  }
+                }
+
+                const evalFacts: FactSnapshot =
+                  Object.keys(classifiedFacts).length === 0 ? baseFacts : { ...baseFacts, ...classifiedFacts }
+
+                const profiles = (yield* listModelProfiles(tx, {
+                  workspaceId: run.workspaceId,
+                  ...(run.teamId === null ? undefined : { teamId: run.teamId })
+                })).items
+
+                const hasSkillRule = [...workspaceRules, ...teamRules].some(rule => rule.set.skills !== undefined)
+
+                const providedSkills = hasSkillRule
+                  ? new Set(
+                      yield* ownerKitSkillNames(tx, {
+                        workspaceId: run.workspaceId,
+                        teamId: run.teamId ?? undefined
+                      })
+                    )
+                  : undefined
+
+                const applied = resolveAgentRules({
+                  target,
+                  workspaceRules,
+                  teamRules,
+                  profiles,
+                  facts: evalFacts,
+                  baseEffort: agent?.effort,
+                  baseSkills: agent?.skills,
+                  baseInstructions: agent?.instructions,
+                  ...(providedSkills === undefined ? undefined : { providedSkills }),
+                  ...(skipTagFacts ? { skipTagFacts: true } : undefined)
+                })
+
+                if (applied.rules.length === 0 && !applied.hasConditionalRules) return undefined
+
+                return {
+                  applied,
+                  facts: evalFacts,
+                  classifiers: classifierRecords,
+                  waitEntries,
+                  waitingFor: pendingWaitingFor
+                }
+              })
+
+        const ruleResolution = ruleEvaluation?.applied
+        const facts = ruleEvaluation?.facts ?? baseFacts
+        const classifierRecords = ruleEvaluation?.classifiers ?? []
+        const waitingFor = ruleEvaluation?.waitingFor ?? null
+
+        if (ruleResolution !== undefined && ruleResolution.missingProfiles.length > 0)
+          return yield* new ApplicationError(
+            'model_profile_missing',
+            `Model Profile(s) not found for Step "${launch.step}": ${ruleResolution.missingProfiles.join(', ')}.`
+          )
+
+        const effectiveAgent =
+          ruleResolution === undefined
+            ? agent
+            : {
+                id: launch.agentId,
+                ...agent,
+                ...(ruleResolution.effort === undefined ? undefined : { effort: ruleResolution.effort }),
+                ...(ruleResolution.skills === undefined ? undefined : { skills: ruleResolution.skills }),
+                ...(ruleResolution.instructions === undefined
+                  ? undefined
+                  : { instructions: ruleResolution.instructions })
+              }
+
+        const effectiveSkills = earlierLaunch !== undefined ? earlierLaunch.skills : effectiveAgent?.skills
+
+        const combinedSkills =
+          surfaceSkills.length === 0
+            ? effectiveSkills
+            : [...new Set([...(effectiveSkills ?? []), ...surfaceSkills.flat()])]
+
+        const frozenInstructions =
+          earlierLaunch !== undefined ? earlierLaunch.instructions : ruleResolution?.instructions
+
+        const effectiveInstructions =
+          earlierLaunch !== undefined
+            ? (earlierLaunch.instructions ?? agent?.instructions)
+            : effectiveAgent?.instructions
+
+        const resolved =
+          earlierLaunch !== undefined
+            ? {
+                choices: launchChoices(earlierLaunch),
+                domain: earlierLaunch.domain,
+                routing: earlierLaunch.routing,
+                ruleCandidates: undefined,
+                rules: undefined,
+                profiles: undefined
+              }
+            : yield* Effect.gen(function* () {
+                const routed = yield* resolveRunStepRouting(tx, {
+                  run,
+                  agent: effectiveAgent,
+                  agentId: launch.agentId,
+                  role: launch.role,
+                  explicitDomain: launch.domain,
+                  ...(isToolless ? { needs: ClassifierNeeds } : undefined)
+                })
+
+                const ruleLeftOut: LeftOutChoice[] = []
+
+                if (ruleResolution?.candidates !== undefined) {
+                  const policy = yield* loadWorkspaceModelRoutingPolicy(tx, run.workspaceId)
+
+                  const accepted = ruleResolution.candidates.filter(candidate => {
+                    if (!choiceNeedsAcceptance(candidate.choice, policy)) return true
+
+                    if (
+                      !ruleLeftOut.some(
+                        ({ harness, model }) => harness === candidate.choice.harness && model === candidate.choice.model
+                      )
+                    )
+                      ruleLeftOut.push({
+                        harness: candidate.choice.harness,
+                        ...(candidate.choice.model === undefined ? undefined : { model: candidate.choice.model }),
+                        ...(candidate.choice.effort === undefined ? undefined : { effort: candidate.choice.effort }),
+                        reason: 'not_accepted'
+                      })
+
+                    return false
+                  })
+
+                  if (accepted.length > 0) {
+                    const ruleResult = yield* routedThatCanRun(
+                      launch.agentId,
+                      {
+                        choices: accepted.map(candidate => candidate.choice),
+                        provenance: {
+                          ...routed.provenance,
+                          source: 'workspace-override',
+                          ...(ruleResolution.effort === undefined ? undefined : { effort: ruleResolution.effort })
+                        },
+                        leftOut: ruleLeftOut
+                      },
+                      isToolless ? ClassifierNeeds : {}
+                    )
+
+                    const remainingCandidates = [...accepted]
+
+                    const runnableCandidates = ruleResult.choices.flatMap(choice => {
+                      const matchedIndex = remainingCandidates.findIndex(
+                        candidate =>
+                          candidate.choice.harness === choice.harness &&
+                          candidate.choice.model === choice.model &&
+                          candidate.choice.effort === choice.effort
+                      )
+
+                      if (matchedIndex === -1) return []
+                      const [matched] = remainingCandidates.splice(matchedIndex, 1)
+
+                      return matched === undefined ? [] : [matched]
+                    })
+
+                    const usedProfileIds = new Set(
+                      runnableCandidates.flatMap(candidate =>
+                        candidate.source.kind === 'profile' ? [candidate.source.profileId] : []
+                      )
+                    )
+
+                    return {
+                      choices: ruleResult.choices,
+                      domain: ruleResult.provenance.domain,
+                      routing: ruleResult.provenance,
+                      ruleCandidates: runnableCandidates,
+                      rules: ruleResolution.hasConditionalRules ? ruleResolution.evaluatedRules : ruleResolution.rules,
+                      profiles: ruleResolution.profiles.filter(profile => usedProfileIds.has(profile.profileId))
+                    }
+                  }
+                }
+
+                const mergedLeftOut: readonly LeftOutChoice[] =
+                  ruleLeftOut.length === 0
+                    ? routed.leftOut
+                    : [
+                        ...ruleLeftOut,
+                        ...routed.leftOut.filter(
+                          entry =>
+                            !ruleLeftOut.some(
+                              ({ harness, model }) => harness === entry.harness && model === entry.model
+                            )
+                        )
+                      ]
+
+                const result = yield* routedThatCanRun(
+                  launch.agentId,
+                  { ...routed, leftOut: mergedLeftOut },
+                  isToolless ? ClassifierNeeds : {}
+                )
+
+                const baseRules =
+                  ruleResolution === undefined
+                    ? undefined
+                    : ruleResolution.hasConditionalRules
+                      ? ruleResolution.evaluatedRules
+                      : ruleResolution.rules
+
+                const rules =
+                  ruleResolution === undefined || baseRules === undefined
+                    ? undefined
+                    : ruleResolution.candidates !== undefined && ruleLeftOut.length > 0
+                      ? baseRules.map(rule =>
+                          rule.ruleId === ruleResolution.candidatesRule?.ruleId &&
+                          rule.revision === ruleResolution.candidatesRule.revision
+                            ? { ...rule, candidatesDropped: true as const }
+                            : rule
+                        )
+                      : baseRules
+
+                return {
+                  choices: result.choices,
+                  domain: result.provenance.domain,
+                  routing: result.provenance,
+                  ruleCandidates: undefined,
+                  rules,
+                  profiles: undefined
+                }
+              })
+
+        const ruleEffortApplied =
+          ruleResolution !== undefined && ruleResolution.effort !== undefined && resolved.ruleCandidates === undefined
+
+        const metadata = run.triggerJson.metadata
+
+        const harnessOverride =
+          RuntimeType.isString(metadata.harnessOverride) && metadata.harnessOverride.trim() !== ''
+            ? metadata.harnessOverride.trim()
+            : undefined
+
+        const modelOverride =
+          RuntimeType.isString(metadata.modelOverride) && metadata.modelOverride.trim() !== ''
+            ? metadata.modelOverride.trim()
+            : undefined
+
+        const hasOverride = harnessOverride !== undefined || modelOverride !== undefined
+
+        if (hasOverride) {
+          if (resolved.choices.length === 0)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Cannot apply harness/model override to Step ${launch.step}: no launchable routing choice was resolved`
+            )
+
+          if (harnessOverride !== undefined) {
+            if (harnessOverride.length > 128 || !new Set<string>(PinnedHarnessIds).has(harnessOverride))
+              return yield* new ApplicationError(
+                'step_refused',
+                `Harness override \`${harnessOverride}\` is not a supported Harness (${PinnedHarnessIds.join(', ')})`
+              )
+
+            if (run.sandbox === 'vm' && !harnessRunsInVm(harnessOverride))
+              return yield* new ApplicationError(
+                'step_refused',
+                `Harness override \`${harnessOverride}\` cannot run in \`vm\``
+              )
+          }
+
+          if (modelOverride !== undefined && modelOverride.length > 128)
+            return yield* new ApplicationError(
+              'step_refused',
+              'Model override must be a non-empty string of at most 128 characters'
+            )
+        }
+
+        const primaryChoice = resolved.choices[0]
+
+        const choices =
+          !hasOverride || primaryChoice === undefined
+            ? resolved.choices
+            : [
+                {
+                  ...primaryChoice,
+                  ...(harnessOverride === undefined ? undefined : { harness: harnessOverride }),
+                  ...(modelOverride === undefined ? undefined : { model: modelOverride })
+                }
+              ]
+
+        const { domain, routing } = resolved
+
+        const experimentArm =
+          earlierLaunch !== undefined
+            ? earlierLaunch.arm === undefined
               ? undefined
-              : { secrets: [...launch.secrets] }),
-            prompt: agent?.instructions === undefined ? launch.prompt : `${agent.instructions}\n\n${launch.prompt}`,
-            ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
-            outputSchema: launch.outputSchema,
-            ...(launch.timeoutMillis === undefined
+              : (() => {
+                  const { unavailableReason: _unavailable, ...rest } = earlierLaunch.arm
+
+                  return rest
+                })()
+            : waitingFor !== null
               ? undefined
-              : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
-            ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-            ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
-            ...(applyChange === undefined ? undefined : { applyChange }),
-            ...(launch.surfaces === undefined || launch.surfaces.length === 0
+              : yield* matchLiveExperiment(tx, {
+                  workspaceId: run.workspaceId,
+                  teamId: run.teamId,
+                  target: {
+                    agent: {
+                      id: launch.agentId,
+                      extendsChain: resolvedAgent?.extendsChain ?? [launch.agentId]
+                    },
+                    role: launch.role,
+                    loop: run.loopId
+                  },
+                  facts
+                })
+
+        const choiceRecord =
+          !hasOverride && earlier !== undefined && earlier.choiceRecordJson !== null
+            ? freshChoiceRecord(earlier.choiceRecordJson)
+            : buildChoiceRecord({
+                agentId: launch.agentId,
+                resolved:
+                  ruleEffortApplied && resolvedAgent !== undefined && effectiveAgent !== undefined
+                    ? { ...resolvedAgent, agent: effectiveAgent }
+                    : resolvedAgent,
+                choices,
+                routing,
+                hasRunOverride: hasOverride,
+                ruleCandidates: hasOverride ? undefined : resolved.ruleCandidates,
+                rules: hasOverride ? undefined : resolved.rules,
+                profiles: hasOverride ? undefined : resolved.profiles,
+                facts:
+                  hasOverride || ruleResolution === undefined || !ruleResolution.hasConditionalRules
+                    ? undefined
+                    : ruleResolution.readFacts,
+                classifiers: hasOverride || classifierRecords.length === 0 ? undefined : classifierRecords,
+                arm: experimentArm,
+                ruleEffortApplied: hasOverride ? false : ruleEffortApplied
+              })
+
+        yield* createAgentStepAttempt(
+          tx,
+          {
+            id: stepAttemptId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+            runId: run.id,
+            stepKey: launch.step,
+            sequence: 0,
+            // The migrated table has no defaults for these.
+            required: true,
+            outputRejections: 0,
+            reviewEvidenceJson: [],
+            attempt: attemptNumber,
+            ...(waitingFor === null ? undefined : { waitingFor }),
+            status: 'waiting',
+            inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+            executionJson: { agent: { id: launch.agentId }, metadata: { role: launch.role } },
+            deferredName: launch.deferredName,
+            ...(launch.timeoutMillis === undefined || earlier === undefined
               ? undefined
-              : { surfaces: launch.surfaces })
+              : { deadlineAt: earlier.deadlineAt }),
+            checkout,
+            repoBindingId: run.repoBindingId,
+            branch: run.branch,
+            baseRevision: run.headRevision ?? (run.baseBranch === null ? null : `origin/${run.baseBranch}`),
+            launchJson: {
+              role: launch.role,
+              agentId: launch.agentId,
+              ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+              ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
+              ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+              ...(loopRound === undefined ? undefined : { loopRound }),
+              facts,
+              ...choiceLaunch(firstChoice(choices)),
+              choices,
+              ...(domain === undefined ? undefined : { domain }),
+              ...(routing === undefined ? undefined : { routing }),
+              ...(experimentArm === undefined ? undefined : { arm: experimentArm }),
+              ...recoveryState(earlier?.launchJson ?? null),
+              ...(agent?.network === undefined ? undefined : { network: agent.network }),
+              ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
+              ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
+              ...(isToolless ? { toolless: true } : undefined),
+              ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
+              ...(combinedSkills === undefined || combinedSkills.length === 0 ? undefined : { skills: combinedSkills }),
+              ...(frozenInstructions === undefined ? undefined : { instructions: frozenInstructions }),
+              ...(launch.secrets === undefined || launch.secrets.length === 0
+                ? undefined
+                : { secrets: [...launch.secrets] }),
+              prompt:
+                effectiveInstructions === undefined ? launch.prompt : `${effectiveInstructions}\n\n${launch.prompt}`,
+              ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
+              outputSchema: launch.outputSchema,
+              ...(launch.timeoutMillis === undefined
+                ? undefined
+                : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
+              ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+              ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
+              ...(applyChange === undefined ? undefined : { applyChange }),
+              ...(launch.surfaces === undefined || launch.surfaces.length === 0
+                ? undefined
+                : { surfaces: launch.surfaces }),
+              ...(waitingFor === null
+                ? undefined
+                : {
+                    classificationWait: {
+                      startedAt: now.toISOString(),
+                      rawPrompt: launch.prompt,
+                      ...(hasOverride ? { hasRunOverride: true } : undefined),
+                      classifiers: ruleEvaluation?.waitEntries ?? []
+                    } satisfies ClassificationWaitState
+                  })
+            },
+            createdAt: now,
+            updatedAt: now
           },
-          createdAt: now,
-          updatedAt: now
-        })
-        yield* insertAgentStepUnit(tx, {
-          id: stepAttemptId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          runId: run.id,
-          launchJson: launch,
-          createdAt: now
-        })
+          choiceRecord
+        )
+        yield* insertAgentStepUnit(
+          tx,
+          {
+            id: stepAttemptId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            launchJson: launch,
+            createdAt: now
+          },
+          waitingFor !== null && launch.timeoutMillis !== undefined
+            ? { wakeAt: toDate(now.getTime() + launch.timeoutMillis) }
+            : undefined
+        )
 
         return { stepAttemptId }
       })
@@ -1035,7 +1854,11 @@ export const agentStepsStore = ({
       )
 
       const offeredWhere = (q: Pick<Transaction, 'select'>) =>
-        input.finishedJudgement === true ? offeredFinishedJudgement(q, input, now) : offeredStep(q, input, now)
+        input.experimentSideAttempt === true
+          ? offeredExperimentSideAttempt(q, input, now)
+          : input.finishedJudgement === true
+            ? offeredFinishedJudgement(q, input, now)
+            : offeredStep(q, input, now)
 
       const unitIds = () =>
         db.select({ id: workUnits.id }).from(workUnits).innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
@@ -1050,16 +1873,16 @@ export const agentStepsStore = ({
       )
         return undefined
 
-      return yield* db.transaction(tx =>
+      const claimResult = yield* db.transaction(tx =>
         Effect.gen(function* () {
           const leased = () =>
             tx
-              .select({ attempt: stepAttempts, unit: workUnits })
+              .select({ attempt: stepAttempts, unit: workUnits, takenAgain: takesAgain(input, now) })
               .from(stepAttempts)
               .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
 
           const sizeOf = (
-            attempt: StepAttempt,
+            { attempt, unit }: LeasedAgentStep,
             harness: string | undefined,
             {
               runSandbox,
@@ -1070,7 +1893,8 @@ export const agentStepsStore = ({
               ? sizeInEnvironment(tx, input, 'agents', {
                   work: { kind: 'agent' },
                   repoBindingId: attempt.repoBindingId,
-                  runSandbox
+                  runSandbox,
+                  ranOutAtMib: unit.outOfMemoryJson?.memoryMib
                 })
               : Effect.undefined
 
@@ -1082,7 +1906,14 @@ export const agentStepsStore = ({
 
             const candidates = yield* leased()
               .where(offeredWhere(tx))
-              .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
+              .orderBy(
+                ...(input.experimentSideAttempt === true
+                  ? [asc(workUnits.createdAt), asc(workUnits.id)]
+                  : [
+                      desc(sql`${takesAgain(input, now)}::int + 0`),
+                      ...claimOrderBy(now, turn, claimOverdueSince(now, input))
+                    ])
+              )
               .limit(20)
 
             for (const candidateRow of candidates) {
@@ -1090,6 +1921,7 @@ export const agentStepsStore = ({
 
               const willChoose =
                 candidateLaunch !== null &&
+                !candidateRow.takenAgain &&
                 (candidateRow.attempt.startedAt === null || candidateRow.unit.leaseId !== null)
 
               if (willChoose) {
@@ -1126,7 +1958,8 @@ export const agentStepsStore = ({
             offered: firstOffered
           })
 
-          const candidate = held ?? (offered === undefined ? undefined : yield* retryIfAbandoned(tx, offered, now))
+          const candidate =
+            held ?? (offered === undefined || offered.takenAgain ? offered : yield* retryIfAbandoned(tx, offered, now))
 
           if (candidate === undefined) return undefined
           const launchJson = candidate.attempt.launchJson
@@ -1137,11 +1970,11 @@ export const agentStepsStore = ({
           const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
           const runSandbox = yield* runSandboxOf(tx, candidate.attempt.runId)
 
-          // A Step held already goes on as it was claimed, whatever was blocked since.
+          // A Step held already or taken back while its agent works on goes on as it was claimed, whatever was blocked since.
           const subscriptionsBlockedBy =
-            held === undefined
+            held === undefined && offered?.takenAgain !== true
               ? yield* readSubscriptionsBlockedBy(tx, candidate.attempt)
-              : (held.attempt.launchJson?.subscriptionsBlockedBy ?? null)
+              : (candidate.attempt.launchJson?.subscriptionsBlockedBy ?? null)
 
           const runnable: HarnessSupply =
             launchJson === null
@@ -1175,7 +2008,7 @@ export const agentStepsStore = ({
             yield* holdUnlessItFits(
               input,
               { workUnitId, runId, step },
-              yield* sizeOf(offered.attempt, offer?.choice.harness ?? launchJson?.harness, {
+              yield* sizeOf(offered, offer?.choice.harness ?? launchJson?.harness, {
                 runSandbox,
                 subscriptionsBlockedBy
               })
@@ -1183,6 +2016,16 @@ export const agentStepsStore = ({
           }
 
           const budgetMillis = budgetAtClaim(launchJson)
+          const earlierLeases = offered?.takenAgain === true ? leasesBefore(offered) : undefined
+
+          const offerPassed =
+            launchJson !== null && offer !== undefined ? firstPassedOver(launchJson, placed, offer.skipped) : undefined
+
+          const markArmUnavailable =
+            offerPassed !== undefined &&
+            (offerPassed.place > 0 || offerPassed.firstPassedOver !== undefined) &&
+            launchJson?.arm !== undefined &&
+            (launchJson.arm.design === 'paired' || launchJson.arm.design === 'shadow')
 
           // A reply turn runs on an already-started attempt without restarting its budget clock.
           const isReplyTurn =
@@ -1207,20 +2050,30 @@ export const agentStepsStore = ({
           const claimed =
             held ??
             (yield* Effect.gen(function* () {
+              const nextLaunch =
+                launchJson === null
+                  ? undefined
+                  : (() => {
+                      const base =
+                        offer === undefined
+                          ? launchJson
+                          : launchedOn(launchJson, offer, placed, runnable.defaultHarness)
+
+                      const withArm =
+                        markArmUnavailable && base.arm !== undefined
+                          ? { ...base, arm: { ...base.arm, unavailableReason: 'arm_unavailable' as const } }
+                          : base
+
+                      return withEarlierLeases(
+                        signedInAs(withArm, runnable.signIns, subscriptionsBlockedBy),
+                        earlierLeases
+                      )
+                    })()
+
               const [attempt] = yield* tx
                 .update(stepAttempts)
                 .set({
-                  ...(launchJson === null
-                    ? undefined
-                    : {
-                        launchJson: signedInAs(
-                          offer === undefined
-                            ? launchJson
-                            : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                          runnable.signIns,
-                          subscriptionsBlockedBy
-                        )
-                      }),
+                  ...(nextLaunch === undefined ? undefined : { launchJson: nextLaunch }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it, and a reply turn
                   // leaves a stopped clock stopped while its Question waits.
@@ -1234,11 +2087,35 @@ export const agentStepsStore = ({
 
               const unit = yield* leaseWorkUnit(tx, candidate.unit, input, now)
 
-              return attempt === undefined || unit === undefined ? undefined : { attempt, unit }
+              if (attempt === undefined || unit === undefined) return undefined
+
+              // Strict immutability: write `claim` once; reclaiming keeps any existing `claim`.
+              const choiceRecordJson =
+                launchJson !== null &&
+                offer !== undefined &&
+                offerPassed !== undefined &&
+                attempt.choiceRecordJson !== null &&
+                attempt.choiceRecordJson.claim === undefined
+                  ? yield* recordChoiceClaim(tx, {
+                      stepAttemptId: attempt.id,
+                      claim: buildChoiceClaim({
+                        chosenIndex: offerPassed.place,
+                        choice: offer.choice,
+                        skipped: offer.skipped,
+                        runnerId: input.runnerId,
+                        claimedAt: now
+                      }),
+                      ...(markArmUnavailable ? { markArmUnavailable: true } : undefined)
+                    })
+                  : attempt.choiceRecordJson
+
+              return { attempt: { ...attempt, choiceRecordJson }, unit }
             }))
 
           if (claimed === undefined) return undefined
           const { attempt, unit } = claimed
+
+          if (isExperimentSideAttempt(attempt)) yield* markExperimentSideAttemptRunningIn(tx, attempt.id, now)
           const launch = attempt.launchJson
           const harness = launch?.harness
 
@@ -1290,14 +2167,26 @@ export const agentStepsStore = ({
                   .limit(1)
 
           const [written] = yield* tx
-            .select({ sequence: transcriptEntries.sequence })
+            .select({
+              sequence: sql<number>`coalesce(${transcriptEntries.runnerSequence}, ${transcriptEntries.sequence})`
+            })
             .from(transcriptEntries)
-            .where(eq(transcriptEntries.stepAttemptId, attempt.id))
-            .orderBy(desc(transcriptEntries.sequence))
+            .where(
+              and(
+                eq(transcriptEntries.stepAttemptId, attempt.id),
+                or(
+                  isNotNull(transcriptEntries.runnerSequence),
+                  sql`coalesce(${transcriptEntries.eventJson}->>'kind', '') <> 'terminal_opened'`
+                )
+              )
+            )
+            .orderBy(desc(sql`coalesce(${transcriptEntries.runnerSequence}, ${transcriptEntries.sequence})`))
             .limit(1)
 
           const judge = isJudgement(attempt)
-          const intent = judge ? undefined : yield* intentBriefIn(tx, run.id)
+          const classifierJob = isClassifierStep(attempt)
+          const sideJob = isExperimentSideAttempt(attempt)
+          const intent = judge || classifierJob || sideJob ? undefined : yield* intentBriefIn(tx, run.id)
 
           const runBaseRevision = yield* runBaseRevisionIn(tx, run, repoBinding?.defaultTargetBranch)
 
@@ -1307,7 +2196,7 @@ export const agentStepsStore = ({
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
           const claimedPlatform = yield* projectPlatformOf(tx, attempt)
-          const expected = yield* sizeOf(attempt, harness, { runSandbox: run.sandbox, subscriptionsBlockedBy })
+          const expected = yield* sizeOf(claimed, harness, { runSandbox: run.sandbox, subscriptionsBlockedBy })
 
           return {
             attempt,
@@ -1316,9 +2205,9 @@ export const agentStepsStore = ({
             run,
             ...(repoBinding === undefined ? undefined : { repoBinding }),
             handoff,
-            // Steers are for the agents doing the Run's work; a judge, a base sync, a side job or a reply turn leaves them.
+            // Steers are for the agents doing the Run's work; a judge, a classifier, a base sync, a side job or a reply turn reads only its brief.
             steering:
-              judge || launch.finishedWork === true || questionReply !== undefined
+              judge || classifierJob || sideJob || launch.finishedWork === true || questionReply !== undefined
                 ? []
                 : yield* takeQueuedSteers(
                     tx,
@@ -1335,7 +2224,7 @@ export const agentStepsStore = ({
                     ...(asked.answerJson === null ? undefined : { answer: answerWords(asked.answerJson) })
                   }
                 }),
-            ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),
+            ...(written?.sequence == null ? undefined : { transcriptSequence: written.sequence }),
             ...(intent === undefined ? undefined : { intent }),
             ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
             ...(baselineBranch === undefined ? undefined : { baselineBranch }),
@@ -1344,8 +2233,37 @@ export const agentStepsStore = ({
           }
         })
       )
+
+      // Queue paired/shadow side attempts AFTER the claim transaction commits so lock order stays
+      // `experiments -> step_attempts -> work_units -> runs -> experiment_side_attempts`.
+      const claimArm = claimResult?.attempt.launchJson?.arm
+
+      if (
+        claimResult !== undefined &&
+        input.deferExperimentSideEnqueue !== true &&
+        !isExperimentSideAttempt(claimResult.attempt) &&
+        (claimArm?.design === 'paired' || claimArm?.design === 'shadow') &&
+        (claimResult.attempt.briefJson !== null ||
+          claimResult.attempt.launchJson?.contextPackId !== undefined ||
+          claimResult.run.taskId === null)
+      ) {
+        yield* enqueueLiveExperimentSideAttempts(db, {
+          stepAttemptId: claimResult.attempt.id,
+          now
+        }).pipe(
+          Effect.catch(error =>
+            Effect.logWarning('experiment_paired.enqueue_after_claim_failed', {
+              stepAttemptId: claimResult.attempt.id,
+              experimentId: claimArm.experimentId,
+              error: error instanceof Error ? error.message : String(error)
+            })
+          )
+        )
+      }
+
+      return claimResult
     }).pipe(noticed),
-  heartbeatAgentStep: (lease, leaseDurationSeconds, harnessStarted) =>
+  heartbeatAgentStep: (lease, leaseDurationSeconds, harnessStarted, usageReading) =>
     Effect.gen(function* () {
       if ((yield* heartbeatLease(db, lease, 'agent_step', leaseDurationSeconds)).settled)
         return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
@@ -1361,12 +2279,12 @@ export const agentStepsStore = ({
 
         yield* db
           .update(stepAttempts)
-          .set({ launchJson: sql`${stepAttempts.launchJson} || ${ran}` })
+          .set({ launchJson: sql`(${stepAttempts.launchJson} - 'earlierLeases') || ${ran}` })
           .where(
             and(
               eq(stepAttempts.id, lease.workUnitId),
               isNotNull(stepAttempts.launchJson),
-              sql`not (${stepAttempts.launchJson} @> ${ran})`,
+              sql`(not (${stepAttempts.launchJson} @> ${ran}) OR ${stepAttempts.launchJson} ? 'earlierLeases')`,
               exists(
                 db
                   .select({ id: workUnits.id })
@@ -1383,9 +2301,22 @@ export const agentStepsStore = ({
           )
       }
 
+      if (usageReading !== undefined) {
+        const now = yield* currentDate
+
+        const [attempt] = yield* db
+          .select({ launchJson: stepAttempts.launchJson })
+          .from(stepAttempts)
+          .where(eq(stepAttempts.id, lease.workUnitId))
+          .limit(1)
+
+        if (attempt !== undefined)
+          yield* recordHarnessUsage(db, { runnerId: lease.leaseOwnerId, launch: attempt.launchJson }, usageReading, now)
+      }
+
       const [attempt] = yield* db
         .select({
-          outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL`,
+          outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL OR EXISTS (SELECT 1 FROM ${experimentSideAttempts} WHERE ${experimentSideAttempts.stepAttemptId} = ${stepAttempts.id} AND ${experimentSideAttempts.outputJson} IS NOT NULL)`,
           outputMerged: sql<boolean>`COALESCE(${stepAttempts.submittedOutputJson} ->> 'status' = CASE WHEN ${stepAttempts.launchJson} -> 'applyChange' IS NULL THEN 'merged' ELSE 'applied' END, false)`,
           deadlineAt: stepAttempts.deadlineAt,
           hasBudget: sql<boolean>`COALESCE(${stepAttempts.launchJson} ? 'timeoutMillis', false)`,
@@ -1429,7 +2360,12 @@ export const agentStepsStore = ({
         )
 
       if (tokens !== undefined || ranModel !== undefined)
-        yield* db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor))
+        yield* db.transaction(tx =>
+          Effect.andThen(
+            lockExperimentOfSideAttemptIn(tx, lease.workUnitId),
+            recordTokens(tx, lease, tokens, ranModel, redactorFor)
+          )
+        )
 
       yield* db
         .transaction(tx =>
@@ -1447,7 +2383,17 @@ export const agentStepsStore = ({
               yield* endReplyTurnIn(tx, attempt, lease.leaseId, now, { recordMissingReply: true })
 
             if (attempt?.status === 'waiting') {
-              if (crashed?.environmentLost === true) {
+              if (crashed?.outOfMemory !== undefined) {
+                const unit = yield* requireLease(tx, lease, 'agent_step')
+                yield* forgetLostOutput(tx, attempt, now)
+                const failure = yield* recordOutOfMemory(tx, unit, crashed.outOfMemory, now)
+
+                if (failure !== undefined) {
+                  yield* settleAgentStep(tx, attempt, { status: 'failed', reason: failure, code: 'out_of_memory' }, now)
+
+                  return sideAutoStopTargetOf(attempt)
+                }
+              } else if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
                 const failure = yield* environmentLost(tx, { attempt, unit }, now)
 
@@ -1457,7 +2403,9 @@ export const agentStepsStore = ({
                     `${failure}. The last time: ${crashed.reason}`
                   )
 
-                  return yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+                  yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+
+                  return sideAutoStopTargetOf(attempt)
                 }
               }
 
@@ -1465,10 +2413,36 @@ export const agentStepsStore = ({
             }
 
             yield* releaseLeaseIn(tx, lease, 'agent_step')
+
+            return undefined
           })
         )
-        .pipe(noticed)
+        .pipe(
+          Effect.tap(target =>
+            target === undefined
+              ? Effect.void
+              : evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+          ),
+          Effect.asVoid,
+          noticed
+        )
     }),
+  leaveAgentStep: lease =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        yield* requireStepLease(tx, lease)
+        const now = yield* currentDate
+
+        yield* tx
+          .update(stepAttempts)
+          .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true, "ranIn": "vm"}'::jsonb` })
+          .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
+        yield* tx
+          .update(workUnits)
+          .set({ leaseExpiresAt: now, lastHeartbeatAt: now, updatedAt: now })
+          .where(eq(workUnits.id, lease.workUnitId))
+      })
+    ),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -1512,6 +2486,9 @@ export const agentStepsStore = ({
     db
       .transaction(tx =>
         Effect.gen(function* () {
+          // Lock a side attempt's Experiment before step_attempts/work_units to match stopExperiment's lock order.
+          yield* lockExperimentOfSideAttemptIn(tx, lease.workUnitId)
+
           // A Harness that failed to start reports what it spent, but it ran no agent.
           yield* recordTokens(tx, lease, reported.tokens, reported.ranModel, redactorFor, {
             harnessRan:
@@ -1525,7 +2502,23 @@ export const agentStepsStore = ({
             .where(eq(stepAttempts.id, lease.workUnitId))
             .limit(1)
 
-          // Whichever settles first wins; a later report for a settled Step adds only its tokens.
+          // Whichever settles first wins; a later report for a settled Step adds only its tokens and usage reading.
+          if (reported.usageReading !== undefined) {
+            const [forUsage] = yield* tx
+              .select({ launchJson: stepAttempts.launchJson })
+              .from(stepAttempts)
+              .where(eq(stepAttempts.id, lease.workUnitId))
+              .limit(1)
+
+            if (forUsage !== undefined)
+              yield* recordHarnessUsage(
+                tx,
+                { runnerId: lease.leaseOwnerId, launch: forUsage.launchJson },
+                reported.usageReading,
+                yield* currentDate
+              )
+          }
+
           if (current !== undefined && current.status !== 'waiting') return
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
@@ -1549,8 +2542,9 @@ export const agentStepsStore = ({
 
           const restart = outcome.status === 'failed' ? outcome.restart : undefined
           const plan = restart === undefined ? undefined : restartPlan(restart, attempt.launchJson)
+          const sideAttempt = isExperimentSideAttempt(attempt)
 
-          if (outcome.status === 'failed' && plan?.again !== undefined) {
+          if (!sideAttempt && outcome.status === 'failed' && plan?.again !== undefined) {
             const next = nextLaunch(attempt.launchJson)
 
             if (next !== null) {
@@ -1586,7 +2580,7 @@ export const agentStepsStore = ({
                 ? outcome.failureSummary
                 : clipped(plan.exhausted.prefix, outcome.failureSummary)
 
-          if (harnessHold !== undefined && failureSummary !== undefined) {
+          if (!sideAttempt && harnessHold !== undefined && failureSummary !== undefined) {
             const unit = yield* requireLease(tx, lease, 'agent_step')
 
             const { reason, scope } = harnessHold
@@ -1625,6 +2619,15 @@ export const agentStepsStore = ({
                     { ...harnessHold, reason },
                     now
                   )
+
+            if (held !== undefined && reason === 'login_refused')
+              yield* tellOfRefusedLogin(tx, {
+                runnerId: lease.leaseOwnerId,
+                harness: held.harness,
+                createdAt: held.createdAt,
+                summary: failureSummary,
+                ...(attempt.launchJson?.wayIn === undefined ? undefined : { wayIn: attempt.launchJson.wayIn })
+              })
 
             // Another Runner may start what failed to start on this one.
             if (held !== undefined && reason === 'failed_to_start')
@@ -1665,7 +2668,7 @@ export const agentStepsStore = ({
                     },
                     now
                   )
-                )
+                ).pipe(Effect.as(sideAutoStopTargetOf(attempt)))
               }
 
               const summary = !passed.untried
@@ -1693,10 +2696,13 @@ export const agentStepsStore = ({
               harnessHold === undefined &&
               attempt.deadlineAt !== null &&
               attempt.deadlineAt <= now
-            )
-              return yield* settleOverrun(tx, attempt, now)
+            ) {
+              yield* settleOverrun(tx, attempt, now)
 
-            return yield* settleAgentStep(
+              return sideAutoStopTargetOf(attempt)
+            }
+
+            yield* settleAgentStep(
               tx,
               attempt,
               {
@@ -1706,6 +2712,8 @@ export const agentStepsStore = ({
               },
               now
             )
+
+            return sideAutoStopTargetOf(attempt)
           }
 
           const baseSync = isBaseSync(attempt)
@@ -1717,17 +2725,23 @@ export const agentStepsStore = ({
             (baseSync && (outcome.cleanSync !== undefined || outcome.unsettledSync !== undefined)) ||
             (changeApply && outcome.appliedChange !== undefined && appliedWithoutAgent(outcome.appliedChange))
 
-          const submitted = attempt.submittedOutputJson ?? (ranNoAgent ? {} : null)
+          const submitted = sideAttempt
+            ? yield* readExperimentSideAttemptOutputIn(tx, attempt.id)
+            : (attempt.submittedOutputJson ?? (ranNoAgent ? {} : null))
 
-          if (submitted === null)
-            return yield* settleAgentStep(
+          if (submitted === null) {
+            yield* settleAgentStep(
               tx,
               attempt,
               { status: 'failed', reason: 'The agent finished without submitting its Output' },
               now
             )
 
+            return sideAutoStopTargetOf(attempt)
+          }
+
           if (
+            !sideAttempt &&
             outcome.boundary?.kind === 'change' &&
             outcome.boundary.changedPaths.length > 0 &&
             attempt.launchJson !== null
@@ -1748,16 +2762,43 @@ export const agentStepsStore = ({
                   ? withApplyReport(submitted, outcome.appliedChange)
                   : submitted,
               // A dropped merge pushed nothing, so the next Step starts from the branch as the forge has it by then.
-              ...(outcome.revision === undefined || outcome.unsettledSync !== undefined
+              ...(sideAttempt || outcome.revision === undefined || outcome.unsettledSync !== undefined
                 ? undefined
                 : { revision: outcome.revision }),
-              ...(outcome.boundary === undefined ? undefined : { boundary: outcome.boundary })
+              ...(sideAttempt || outcome.boundary === undefined ? undefined : { boundary: outcome.boundary })
             },
             now
           )
+
+          if (
+            !sideAttempt &&
+            outcome.revision !== undefined &&
+            outcome.unsettledSync === undefined &&
+            !isClassifierStep(attempt)
+          ) {
+            const [updatedRun] = yield* tx.select().from(runs).where(eq(runs.id, attempt.runId)).limit(1)
+
+            if (updatedRun !== undefined)
+              yield* triggerRunClassificationsIn(tx, updatedRun, {
+                now,
+                skipDiffInputs: true,
+                resolveRedact: () => redactorForIn(tx, updatedRun.id),
+                similar: similarService ?? taskSimilarIn(tx)
+              })
+          }
+
+          return sideAutoStopTargetOf(attempt)
         })
       )
-      .pipe(noticed)
+      .pipe(
+        Effect.tap(target =>
+          target !== undefined && 'experimentId' in target
+            ? evaluateAutoStopForExperimentIds(db, target.workspaceId, [target.experimentId])
+            : Effect.void
+        ),
+        Effect.asVoid,
+        noticed
+      )
 })
 
 /**
@@ -1870,6 +2911,7 @@ const earlierRound = (tx: Transaction, runId: string, step: string) =>
       .select({
         attempt: stepAttempts.attempt,
         launchJson: stepAttempts.launchJson,
+        choiceRecordJson: stepAttempts.choiceRecordJson,
         deadlineAt: stepAttempts.deadlineAt,
         submitted: runJournalDeferreds.exitJson
       })
@@ -1911,10 +2953,24 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ranIn: _ranIn,
     wayIn: _wayIn,
     subscriptionsBlockedBy: _blockedBy,
+    earlierLeases: _earlierLeases,
     ...kept
   } = launch
 
-  return { ...kept, ...choiceLaunch(choice) }
+  const arm =
+    kept.arm === undefined
+      ? undefined
+      : (() => {
+          const { unavailableReason: _unavailable, ...rest } = kept.arm
+
+          return rest
+        })()
+
+  return {
+    ...kept,
+    ...(arm === undefined ? undefined : { arm }),
+    ...choiceLaunch(choice)
+  }
 }
 
 const launchedOn = (
@@ -2088,7 +3144,7 @@ const recordTokens = (
 
     if (tokens === undefined) return
 
-    yield* tx
+    const [updatedTokens] = yield* tx
       .update(stepAttempts)
       .set({
         tokensLease: lease.fencingToken,
@@ -2107,6 +3163,14 @@ const recordTokens = (
           or(isNull(stepAttempts.tokensLease), sql`${stepAttempts.tokensLease} <> ${lease.fencingToken}`)
         )
       )
+      .returning()
+
+    if (updatedTokens !== undefined) {
+      if (isExperimentSideAttempt(updatedTokens))
+        yield* recordExperimentSideAttemptTokensIn(tx, updatedTokens, yield* currentDate)
+      else if (updatedTokens.completedAt !== null)
+        yield* supersedeAttemptTokenSignalsIn(tx, updatedTokens, yield* currentDate)
+    }
   })
 
 /** A retry's own token columns, so it does not repeat what the attempt it copies spent. */
@@ -2189,6 +3253,20 @@ const settleOverrun = (tx: Transaction, attempt: StepAttempt, now: Date) =>
     )
   )
 
+export interface SideAutoStopTarget {
+  readonly workspaceId: string
+  readonly experimentId: string
+}
+
+export const sideAutoStopTargetOf = (attempt: {
+  readonly workspaceId: string
+  readonly launchJson: { readonly experimentSide?: { readonly experimentId: string } } | null
+}): SideAutoStopTarget | undefined => {
+  const experimentId = attempt.launchJson?.experimentSide?.experimentId
+
+  return experimentId === undefined ? undefined : { workspaceId: attempt.workspaceId, experimentId }
+}
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -2200,21 +3278,48 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .for('update', { skipLocked: true })
       .limit(100)
 
-    yield* Effect.forEach(overdue, attempt => settleOverrun(tx, attempt, now), { discard: true })
+    const sideTargets: SideAutoStopTarget[] = []
 
-    return overdue.length
+    for (const attempt of overdue) {
+      yield* settleOverrun(tx, attempt, now)
+      const target = sideAutoStopTargetOf(attempt)
+
+      if (target !== undefined) sideTargets.push(target)
+    }
+
+    return { count: overdue.length, sideTargets }
   })
 
 /** Locks the agent Steps whose leases lapsed, each followed by its Work Unit. */
-export const lockExpiredAgentSteps = (tx: Transaction, now: Date) =>
-  tx
-    .select({ attempt: stepAttempts, unit: workUnits })
-    .from(stepAttempts)
-    .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
-    .where(and(sql`${workUnits.kind} = 'agent_step' AND ${workUnits.status} = 'active'`, lapsedLease(now)))
-    .orderBy(asc(stepAttempts.id))
-    .for('update', { skipLocked: true })
-    .limit(100)
+export const lockExpiredAgentSteps = (tx: Transaction, now: Date, workspaceIds?: readonly string[]) =>
+  workspaceIds !== undefined && workspaceIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .select({ attempt: stepAttempts, unit: workUnits })
+        .from(stepAttempts)
+        .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+        .where(
+          and(
+            sql`${workUnits.kind} = 'agent_step' AND ${workUnits.status} = 'active'`,
+            lapsedLease(now),
+            not(awaitsItsRunner(now)),
+            workspaceIds === undefined ? undefined : inArray(workUnits.workspaceId, [...workspaceIds])
+          )
+        )
+        .orderBy(asc(stepAttempts.id))
+        .for('update', { skipLocked: true })
+        .limit(100)
+
+/** Forgets an Output from the workspace that was lost, as the checkpoint does not have it. Finished work is at its ref. */
+const forgetLostOutput = (tx: Transaction, attempt: StepAttempt, now: Date) =>
+  attempt.submittedOutputJson === null || attempt.launchJson?.finishedWork === true
+    ? Effect.void
+    : Effect.asVoid(
+        tx
+          .update(stepAttempts)
+          .set({ submittedOutputJson: null, updatedAt: now })
+          .where(eq(stepAttempts.id, attempt.id))
+      )
 
 /**
  * Records that the attempt's Environment was lost, for which the attempt goes on elsewhere, and gives why the Step should
@@ -2224,12 +3329,7 @@ const environmentLost = (tx: Transaction, { attempt, unit }: LeasedAgentStep, no
   Effect.gen(function* () {
     if (unit.leaseOwnerId === null) return undefined
 
-    // An Output came from the workspace that was lost, not from the checkpoint. Finished work is at its ref.
-    if (attempt.submittedOutputJson !== null && attempt.launchJson?.finishedWork !== true)
-      yield* tx
-        .update(stepAttempts)
-        .set({ submittedOutputJson: null, updatedAt: now })
-        .where(eq(stepAttempts.id, attempt.id))
+    yield* forgetLostOutput(tx, attempt, now)
 
     return yield* recordLoss(tx, lossOf({ attempt, unit }, unit.leaseOwnerId), now, lostEnvironment)
   })
@@ -2280,10 +3380,22 @@ const startNextAttempt = (
     // Finished work held for a person stays finished: the next attempt pushes it, and completes with its Output.
     const finished = attempt.launchJson?.finishedWork === true
 
-    yield* tx
+    const [failedAttempt] = yield* tx
       .update(stepAttempts)
       .set({ status: 'failed', failureSummary: safeFailureSummary(failureSummary), completedAt: now, updatedAt: now })
       .where(eq(stepAttempts.id, attempt.id))
+      .returning()
+
+    yield* emitAttemptEndedSignalsIn(
+      tx,
+      failedAttempt ?? {
+        ...attempt,
+        status: 'failed',
+        failureSummary: safeFailureSummary(failureSummary),
+        completedAt: now
+      },
+      now
+    )
     yield* settleWorkUnit(tx, unit.id, 'failed', now)
     yield* failPendingSteers(tx, attempt.id)
     yield* lockRuns(tx, [attempt.runId])
@@ -2301,13 +3413,23 @@ const startNextAttempt = (
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
     yield* recordRunDisplays(tx, [attempt.runId], now)
 
-    const [retry] = yield* tx
-      .insert(stepAttempts)
-      .values({
+    const retryAttempt = attempt.attempt + 1
+
+    const baseRetryLaunch =
+      finished && launchJson !== null ? { ...launchJson, finishedWork: true as const } : launchJson
+
+    const retryLaunchJson =
+      baseRetryLaunch === null || baseRetryLaunch.facts === undefined
+        ? baseRetryLaunch
+        : { ...baseRetryLaunch, facts: withStepAttemptFact(baseRetryLaunch.facts, retryAttempt) }
+
+    const [retry] = yield* createAgentStepAttempt(
+      tx,
+      {
         ...attempt,
         id: createId(),
-        attempt: attempt.attempt + 1,
-        launchJson: finished && launchJson !== null ? { ...launchJson, finishedWork: true } : launchJson,
+        attempt: retryAttempt,
+        launchJson: retryLaunchJson,
         captureJson: attempt.captureJson === null ? null : requestedCapture(attempt.captureJson),
         ...nothingSpent,
         retryOfAttemptId: attempt.id,
@@ -2321,13 +3443,19 @@ const startNextAttempt = (
         completedAt: null,
         createdAt: now,
         updatedAt: now
-      })
-      .returning()
+      },
+      freshChoiceRecord(attempt.choiceRecordJson)
+    )
 
     if (retry === undefined) return undefined
     const reset = launchJson === null ? undefined : nextReset(launchJson, now)
     const wakeAt = reset === undefined || (notBefore !== undefined && notBefore > reset) ? notBefore : reset
-    const [retryUnit] = yield* insertAgentStepUnit(tx, retry, { fencingToken: unit.fencingToken, wakeAt })
+
+    const [retryUnit] = yield* insertAgentStepUnit(tx, retry, {
+      fencingToken: unit.fencingToken,
+      wakeAt,
+      outOfMemoryJson: unit.outOfMemoryJson
+    })
 
     return retryUnit === undefined ? undefined : { attempt: retry, unit: retryUnit }
   })
@@ -2354,6 +3482,7 @@ const knownReset = (hold: Pick<HarnessHold, 'until'>, held: HeldHarness | undefi
 type HeldHarness = {
   readonly harness: string
   readonly model: string
+  readonly wayIn: HarnessWayIn | null
   readonly reason: HarnessHoldReason
   readonly until: Date
   readonly quotaResetsAt: Date | null
@@ -2381,7 +3510,7 @@ const harnessLiveOn = (tx: Transaction, runnerId: string, harness: string, model
     .limit(1)
     .pipe(Effect.map(rows => rows.length > 0))
 
-const holdHarness = (
+export const holdHarness = (
   tx: Transaction,
   at: { readonly runnerId: string; readonly launch: ProgramStepLaunch | null },
   hold: HarnessHold,
@@ -2409,6 +3538,7 @@ const holdHarness = (
         workspaceId: sql`(SELECT ${runners.workspaceId} FROM ${runners} WHERE ${runners.id} = ${at.runnerId})`,
         harness,
         model: at.launch?.model ?? '',
+        wayIn: at.launch?.wayIn ?? null,
         reason: hold.reason,
         until,
         quotaResetsAt,
@@ -2421,10 +3551,29 @@ const holdHarness = (
           reason: sql`CASE WHEN ${end} > ${runnerHarnessHolds.until} THEN excluded.reason ELSE ${runnerHarnessHolds.reason} END`,
           until: sql`greatest(${end}, ${runnerHarnessHolds.until})`,
           quotaResetsAt: sql`greatest(excluded.quota_resets_at, ${runnerHarnessHolds.quotaResetsAt})`,
+          // PK is (runner_id, harness, model), so concurrent active holds for different way_ins
+          // conservatively widen way_in to NULL (holding both) with the latest end time.
+          wayIn: sql`CASE
+            WHEN ${lte(runnerHarnessHolds.until, now)} THEN excluded.way_in
+            WHEN ${runnerHarnessHolds.wayIn} IS DISTINCT FROM excluded.way_in THEN NULL
+            ELSE excluded.way_in
+          END`,
+          createdAt: sql`CASE WHEN ${lte(runnerHarnessHolds.until, now)} THEN excluded.created_at ELSE ${runnerHarnessHolds.createdAt} END`,
           updatedAt: now
         }
       })
       .returning()
+
+    if (held !== undefined) {
+      const attached = yield* tx
+        .select({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+        .from(runnerWorkspaceAttachments)
+        .where(eq(runnerWorkspaceAttachments.runnerId, at.runnerId))
+
+      const affectedWorkspaces = [...new Set([held.workspaceId, ...attached.map(row => row.workspaceId)])]
+
+      yield* wakeStepsWaitingOnClassificationSweepIn(tx, now, affectedWorkspaces)
+    }
 
     return held satisfies HeldHarness | undefined
   })

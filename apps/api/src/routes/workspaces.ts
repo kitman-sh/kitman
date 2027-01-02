@@ -2,12 +2,22 @@ import * as Schema from 'effect/Schema'
 import { standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 import {
+  TeamEmbedder,
+  TeamEmbedderSet,
   Workspace,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
   WorkspaceCreate,
   WorkspaceDelete,
   WorkspaceDeleteResult,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderFailed,
+  WorkspaceEmbedderRetryInput,
+  WorkspaceEmbedderRetryResult,
+  WorkspaceEmbedderSet,
+  WorkspaceEmbedderStatus,
+  WorkspaceEmbedderUsage,
+  WorkspaceEmbedderUsageQuery,
   WorkspaceList,
   WorkspaceModelRouting,
   WorkspaceModelRoutingQuery,
@@ -434,6 +444,188 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(WorkspaceAgentFeedbackSet),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(WorkspaceAgentFeedback) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedder === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder setting is unavailable' })
+
+          return yield* service.embedder(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedder) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder/status',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedderStatus === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder status is unavailable' })
+
+          return yield* service.embedderStatus(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedderStatus) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder/usage',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedderUsage === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder usage is unavailable' })
+
+          return yield* service.embedderUsage(actor, params.workspaceId, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      query: standard(WorkspaceEmbedderUsageQuery),
+      response: { 200: standardResponse(WorkspaceEmbedderUsage) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder/failed',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedderFailed === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder failed sources are unavailable' })
+
+          return yield* service.embedderFailed(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedderFailed) }
+    }
+  )
+  .post(
+    '/:workspaceId/embedder/retry',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.retryEmbedder === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder retry is unavailable' })
+
+          return yield* service.retryEmbedder(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceEmbedderRetryInput),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedderRetryResult) }
+    }
+  )
+  .put(
+    '/:workspaceId/embedder',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.setEmbedder === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder setting is unavailable' })
+
+          return yield* service.setEmbedder(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceEmbedderSet),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedder) }
+    }
+  )
+  .get(
+    '/:workspaceId/teams/:teamId/embedder',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.teamEmbedder === undefined)
+            return yield* new InternalError({ message: 'Team Embedder setting is unavailable' })
+
+          return yield* service.teamEmbedder(actor, params.workspaceId, params.teamId)
+        })
+      )
+    },
+    {
+      tags: ['Teams'],
+      params: standard(Schema.Struct({ workspaceId: Schema.String, teamId: Schema.String })),
+      response: { 200: standardResponse(TeamEmbedder) }
+    }
+  )
+  .put(
+    '/:workspaceId/teams/:teamId/embedder',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.setTeamEmbedder === undefined)
+            return yield* new InternalError({ message: 'Team Embedder setting is unavailable' })
+
+          return yield* service.setTeamEmbedder(actor, params.workspaceId, params.teamId, body)
+        })
+      )
+    },
+    {
+      tags: ['Teams'],
+      body: standard(TeamEmbedderSet),
+      params: standard(Schema.Struct({ workspaceId: Schema.String, teamId: Schema.String })),
+      response: { 200: standardResponse(TeamEmbedder) }
     }
   )
   .delete(

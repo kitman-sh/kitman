@@ -361,3 +361,12 @@ export type FeedbackDraftList = typeof FeedbackDraftList.Type
 export const FeedbackDraftDiscarded = Schema.Struct({ discarded: Schema.Literal(true) })
 
 export type FeedbackDraftDiscarded = typeof FeedbackDraftDiscarded.Type
+
+/** Reference linking a Feedback Task in Kitman's triage Team to its person-text Feedback item. */
+export const TaskFeedbackRef = Schema.Struct({
+  id: Schema.String,
+  kind: FeedbackKind,
+  teamId: Schema.String
+})
+
+export type TaskFeedbackRef = typeof TaskFeedbackRef.Type

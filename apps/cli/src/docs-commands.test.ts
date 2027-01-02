@@ -15,12 +15,16 @@ describe('kitman docs', () => {
         const output = yield* logged
         const [first, second] = searchDocs({ query, limit: 2 }).items
 
-        expect(output.startsWith('Loop Operations Guide › Agents and effort\n')).toBe(true)
+        expect(output.startsWith('Override › Model Profiles\n')).toBe(true)
+        expect(output).toContain(
+          '  choose-and-measure-models/override#model-profiles   https://kitman.sh/docs/choose-and-measure-models/override#model-profiles'
+        )
+        expect(output).toContain(`  ${first?.excerpt}`)
+        expect(second?.title).toBe('Loop Operations Guide › Agents and effort')
+        expect(output).toContain('Loop Operations Guide › Agents and effort')
         expect(output).toContain(
           '  loop-operations#agents-and-effort   https://kitman.sh/docs/loop-operations#agents-and-effort'
         )
-        expect(output).toContain(`  ${first?.excerpt}`)
-        expect(output).toContain(second?.title)
         expect(output).toContain('Read one with: kitman docs read <path>')
       })
     )

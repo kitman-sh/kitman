@@ -12,6 +12,7 @@ import {
   tasks,
   visions
 } from '@kitman/db'
+import { deleteEmbeddingSourcesForMemoryScopeIn, enqueueAcceptedMemoriesForScopeIn } from '@kitman/db/embeddings'
 import { readableMission, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, not, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -232,18 +233,27 @@ export const MissionRepositoryLive = Layer.effect(
             and(eq(milestones.missionId, project.id), ids.length === 0 ? undefined : notInArray(milestones.id, ids))
           )
 
-        for (const milestone of project.milestones) {
-          const fields = {
-            name: milestone.name,
-            position: milestone.position,
-            targetDate: milestone.targetDate ?? null
-          }
-
+        if (project.milestones.length > 0)
           yield* db
             .insert(milestones)
-            .values({ id: milestone.id, missionId: project.id, ...fields })
-            .onConflictDoUpdate({ target: milestones.id, set: { ...fields, updatedAt: sql`now()` } })
-        }
+            .values(
+              project.milestones.map(milestone => ({
+                id: milestone.id,
+                missionId: project.id,
+                name: milestone.name,
+                position: milestone.position,
+                targetDate: milestone.targetDate ?? null
+              }))
+            )
+            .onConflictDoUpdate({
+              target: milestones.id,
+              set: {
+                name: sql`excluded.name`,
+                position: sql`excluded.position`,
+                targetDate: sql`excluded.target_date`,
+                updatedAt: sql`now()`
+              }
+            })
       })
 
     return MissionRepository.of({
@@ -290,6 +300,15 @@ export const MissionRepositoryLive = Layer.effect(
         }).pipe(Effect.orDie),
       update: (project, previousRevision) =>
         Effect.gen(function* () {
+          const [before] = yield* db
+            .select({ visibility: missions.visibility })
+            .from(missions)
+            .where(and(eq(missions.id, project.id), eq(missions.revision, previousRevision)))
+            .for('update')
+            .limit(1)
+
+          if (before === undefined) return false
+
           const saved = yield* db
             .update(missions)
             .set({
@@ -304,6 +323,17 @@ export const MissionRepositoryLive = Layer.effect(
 
           yield* saveMilestones(project)
           yield* saveMembers(project)
+
+          if (before.visibility === 'workspace' && project.visibility === 'private') {
+            yield* deleteEmbeddingSourcesForMemoryScopeIn(db, project.workspaceId, 'mission', project.id)
+          } else if (before.visibility === 'private' && project.visibility === 'workspace') {
+            yield* enqueueAcceptedMemoriesForScopeIn(db, {
+              workspaceId: project.workspaceId,
+              scopeType: 'mission',
+              scopeId: project.id
+            })
+          }
+
           yield* announced(project.workspaceId)
 
           return true
@@ -314,7 +344,17 @@ export const MissionRepositoryLive = Layer.effect(
           .where(eq(missions.id, projectId))
           .returning({ workspaceId: missions.workspaceId })
           .pipe(
-            Effect.flatMap(rows => Effect.forEach(rows, row => announced(row.workspaceId), { discard: true })),
+            Effect.flatMap(rows =>
+              Effect.forEach(
+                rows,
+                row =>
+                  Effect.gen(function* () {
+                    yield* deleteEmbeddingSourcesForMemoryScopeIn(db, row.workspaceId, 'mission', projectId)
+                    yield* announced(row.workspaceId)
+                  }),
+                { discard: true }
+              )
+            ),
             Effect.orDie
           ),
       lock: projectId =>

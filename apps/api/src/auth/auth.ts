@@ -8,6 +8,11 @@ import { agentAuth } from '@better-auth/agent-auth'
 import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { createId, DisplayName, ImageUrl, KitmanAgentCapabilities, TimeZone } from '@kitman/core'
 import * as dbSchema from '@kitman/db'
+import {
+  defaultPgIdleInTransactionSessionTimeoutMs,
+  defaultPgLockTimeoutMs,
+  defaultPgStatementTimeoutMs
+} from '@kitman/db/pg'
 import { hasAttachedRunner, runnerReachChanged } from '@kitman/db/runner-reach'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
@@ -93,7 +98,8 @@ export function createBetterAuthDb(postgresUrl: string) {
     connectionString: postgresUrl,
     application_name: 'kitman-api',
     max: 10,
-    options: '-c jit=off'
+    connectionTimeoutMillis: 5_000,
+    options: `-c jit=off -c statement_timeout=${defaultPgStatementTimeoutMs} -c lock_timeout=${defaultPgLockTimeoutMs} -c idle_in_transaction_session_timeout=${defaultPgIdleInTransactionSessionTimeoutMs}`
   })
 
   // pg-pool drops an idle client whose connection dies (a Postgres restart or failover) and the next

@@ -1113,6 +1113,29 @@ describe('runProgram', () => {
     })
   )
 
+  it.effect('fails the Step instead of replaying when Kitman answers 409 cursor_expired', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        requested(
+          'similar',
+          Effect.fail(
+            new RunnerRpcError({
+              code: 'cursor_expired',
+              message: 'The similar continuation cursor has expired',
+              status: 409
+            })
+          )
+        )
+      )
+
+      expect({ tag: error._tag, step: error.step, code: error.code }).toEqual({
+        tag: 'StepFailed',
+        step: 'similar',
+        code: 'cursor_expired'
+      })
+    })
+  )
+
   it.effect("asks for a Task's Loops and marks a child called by id, so Kitman checks it", () =>
     Effect.gen(function* () {
       const asked: HostStepPayload[] = []

@@ -1,5 +1,6 @@
 import { guard } from '@kitman/core/schema'
 import { currentDate, earlierDate, toDate } from '@kitman/core/time'
+import { emitChangeRequestMergedSignalsIn } from '@kitman/application'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { isUniqueConstraintError } from '../infra/db'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -30,6 +31,7 @@ import {
 import {
   announceDelivery,
   ChangeRequestTasks,
+  enqueueChangeRequestDiffStatsIn,
   type EventAdmission,
   EventService,
   type ForgeDelivery,
@@ -2511,6 +2513,27 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                         if (!updated)
                           return yield* Effect.die(new Error('ChangeRequest provider refresh did not return a row'))
 
+                        const previousHead =
+                          attached?.id === changeRequest.id
+                            ? undefined
+                            : changeRequest.providerMetadataJson.headCommitSha
+
+                        const nextHead = updated.providerMetadataJson.headCommitSha
+
+                        if (
+                          changeRequest.providerMetadataJson.forked !== true &&
+                          updated.providerMetadataJson.forked !== true &&
+                          nextHead !== undefined &&
+                          nextHead.toLowerCase() !== previousHead?.toLowerCase()
+                        )
+                          yield* enqueueChangeRequestDiffStatsIn(tx, {
+                            workspaceId: updated.workspaceId,
+                            repoBindingId: updated.repoBindingId,
+                            sourceBranch: updated.sourceBranch,
+                            changeRequestId: updated.id,
+                            headSha: nextHead
+                          })
+
                         yield* tx
                           .insert(changeRequestObservations)
                           .values({
@@ -2571,6 +2594,9 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                         yield* noticed(
                           announceDelivery(tx, changeRequest.id === attached?.id ? undefined : changeRequest, updated)
                         )
+
+                        if (updated.status === 'merged')
+                          yield* emitChangeRequestMergedSignalsIn(tx, updated, updated.mergedAt ?? now, taskIds)
 
                         // Recorded with the delivery, so a redelivery after a failure takes them in again.
                         const delivered = yield* recordDeliveryEventsIn(tx, {

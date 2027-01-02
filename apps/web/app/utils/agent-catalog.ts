@@ -1,3 +1,40 @@
+import type { AgentFallback } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import {
+  agentDetailTabs,
+  agentListTabs,
+  type AgentDetailTab,
+  type AgentListTab,
+  type NavigationQuery
+} from '~~/shared/types/route-contract'
+
+/** Resolves the Agents list page's `tab` query parameter, defaulting to `agents`. */
+export const agentListTab = (query: NavigationQuery): AgentListTab => {
+  const asked = query.tab
+
+  return (RuntimeType.isString(asked) ? agentListTabs.find(tab => tab.value === asked)?.value : undefined) ?? 'agents'
+}
+
+/** Resolves an Agent detail page's `tab` query parameter, defaulting to `overview`. */
+export const agentDetailTab = (query: NavigationQuery): AgentDetailTab => {
+  const asked = query.tab
+
+  return (
+    (RuntimeType.isString(asked) ? agentDetailTabs.find(tab => tab.value === asked)?.value : undefined) ?? 'overview'
+  )
+}
+
+/** Formats one Agent fallback entry in the same compact form as the CLI. */
+export const formatAgentFallback = (fallback: AgentFallback) =>
+  [fallback.harness, fallback.model, fallback.effort].filter(part => part !== undefined).join(' · ')
+
+/** Formats an Agent's resolved fallback chain, or `None` when empty. */
+export const formatAgentFallbacks = (fallbacks: readonly AgentFallback[] | undefined) => {
+  if (fallbacks === undefined || fallbacks.length === 0) return 'None'
+
+  return fallbacks.map(formatAgentFallback).join(', ')
+}
+
 const wordsOf = (id: string) => {
   const words = id.split(/[-_\s/@.]+/).filter(word => word.length > 0)
 

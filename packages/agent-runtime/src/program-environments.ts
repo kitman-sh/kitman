@@ -21,7 +21,7 @@ import type { EngineFiles } from './environment/engine-files'
 import type { EnvironmentHarnesses } from './environment/harnesses'
 import { lost } from './environment-shell'
 
-/** The memory of a program's Environment, which is also what the spare may grow to. */
+/** The memory of a program's Environment unless its Run needs more, which is also what the spare may grow to. */
 export const programMemory = GiB.make(1)
 
 const bundleMount = '/opt/kitman-program'
@@ -59,6 +59,7 @@ type ServedProgram = ProgramWork & { readonly kind: 'program'; readonly repoBind
 /** What a program runs with in its Environment. */
 export type ProgramEnvironment = {
   readonly id: string
+  readonly memoryMib: number
   readonly kitman: EnvironmentPath
   readonly bundle: EnvironmentPath
 }
@@ -117,7 +118,8 @@ export const makeProgramEnvironments = (options: {
     /** One that is deleted, with its bundle after it, once the scope closes. */
     const made = (
       work: ServedProgram | { readonly kind: 'spare'; readonly workUnitId?: undefined },
-      network?: EnvironmentNetwork
+      network?: EnvironmentNetwork,
+      memory = programMemory
     ) =>
       Effect.gen(function* () {
         const { mounts, env, kitman } = yield* options.kitman
@@ -133,7 +135,7 @@ export const makeProgramEnvironments = (options: {
                 work,
                 image,
                 cpus: 1,
-                memory: programMemory,
+                memory,
                 mounts: [...mounts, { source, target: bundleMount }],
                 env,
                 ...(network === undefined ? undefined : { network })
@@ -247,18 +249,26 @@ export const makeProgramEnvironments = (options: {
     return {
       /**
        * An Environment that is `work`'s alone and holds the bundle `file`, which reaches `network`: the spare if one is
-       * ready, else one made now. It is deleted once the scope closes.
+       * ready and has the `memoryMib` it is expected to need, else one made now. It is deleted once the scope closes.
        */
-      forProgram: (work: ProgramWork, network: EnvironmentNetwork, file: string) =>
+      forProgram: (work: ProgramWork, network: EnvironmentNetwork, file: string, memoryMib = 0) =>
         Effect.gen(function* () {
           const program: ServedProgram = { kind: 'program', ...work, repoBindingId: undefined }
-          const { id, bundles, kitman } = (yield* taken(program, network)) ?? (yield* made(program, network))
+          const memory = GiB.make(Math.max(programMemory, Math.ceil(memoryMib / 1024)))
+          const spareOrNone = memory === programMemory ? taken(program, network) : Effect.undefined
+          const { id, bundles, kitman } = (yield* spareOrNone) ?? (yield* made(program, network, memory))
           yield* fs.copyFile(file, `${bundles}/${bundleName}`)
           yield* fs.chmod(`${bundles}/${bundleName}`, 0o644)
 
-          return { id, kitman, bundle: `${bundleMount}/${bundleName}` } satisfies ProgramEnvironment
+          return {
+            id,
+            memoryMib: memory * 1024,
+            kitman,
+            bundle: `${bundleMount}/${bundleName}`
+          } satisfies ProgramEnvironment
         }),
       engine,
+      vmLoss: environments.vmLoss,
       withdraw,
       /** Deletes the spare and has none made until the scope closes. */
       withheld: Effect.acquireRelease(

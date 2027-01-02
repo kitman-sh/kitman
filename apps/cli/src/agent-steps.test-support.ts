@@ -18,6 +18,7 @@ import type { StepEnvironments } from '@kitman/agent-runtime/environment/step-en
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import type { StepSteering } from '@kitman/agent-runtime/agent-step-attempt'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
+import { stepEnvironmentBudget } from '@kitman/agent-runtime/environment-memory'
 import { herdrCoreAgentBackendLayer } from '@kitman/agent-runtime/herdr-core-agent-backend'
 import { herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
 import { agentStepSandboxPolicy, runnerStepAttemptFromAgentStep } from '@kitman/agent-runtime/herdr-executor'
@@ -67,8 +68,8 @@ export const keptCheckpoints = () => {
   return { checkpoints, last: () => saved.at(-1) }
 }
 
-/** Kitman's API for one StepAttempt, which takes only its `credential`. Nobody answers its Questions. */
-export const fakeStepKitman = (credential: string) => {
+/** Kitman's API for one StepAttempt, which takes only its `credential` of the moment. Nobody answers its Questions. */
+export const fakeStepKitman = (credential: () => string) => {
   const outputs: string[] = []
   let isAsked = false
 
@@ -76,7 +77,7 @@ export const fakeStepKitman = (credential: string) => {
     const said = (status: number, body: Readonly<Record<string, string>>) =>
       response.writeHead(status, { 'content-type': 'application/json' }).end(encodeUnknownJsonStringSync(body))
 
-    if (request.headers['x-kitman-step-credential'] !== credential) return said(401, {})
+    if (request.headers['x-kitman-step-credential'] !== credential()) return said(401, {})
 
     if (request.url?.endsWith('/brief') === true) return said(200, { prompt: 'Do the work.' })
 
@@ -139,7 +140,13 @@ export const agentStepsOn = Effect.gen(function* () {
     environments,
     certificate: Effect.map(runnerAuthority(`${directory}/authority`), ({ certificate }) => certificate),
     harnesses,
-    budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 1024 ** 3 }),
+    budget: expectedMemoryMib =>
+      Effect.succeed(
+        stepEnvironmentBudget(
+          { nanoCpus: 2e9, memoryBytes: 1024 ** 3 },
+          { expectedMemoryMib, machineMemoryBytes: 32 * 1024 ** 3 }
+        )
+      ),
     image,
     ...overrides
   })
@@ -167,6 +174,7 @@ export const agentStepsOn = Effect.gen(function* () {
       forgeAccess,
       renewForgeEvery,
       checkpoints,
+      expectedMemoryMib,
       until = Effect.never
     }: {
       readonly in?: AgentSandbox
@@ -185,6 +193,7 @@ export const agentStepsOn = Effect.gen(function* () {
       readonly executionTimeoutMs?: number
       /** Where the Step's checkpoints go, each second; it has none when left out. */
       readonly checkpoints?: StepCheckpoints
+      readonly expectedMemoryMib?: number
       /** Has the Runner cancel the Step once it ends. */
       readonly until?: Effect.Effect<void>
       /** Kitman's answers for credentials to the repository's forge. */
@@ -199,7 +208,7 @@ export const agentStepsOn = Effect.gen(function* () {
       fencingToken: work.lease.fencingToken
     })
 
-    const kitman = fakeStepKitman(stepCredential)
+    const kitman = fakeStepKitman(() => stepCredential)
     const inVm = backend === 'vm'
     // srt has programs reach 127.0.0.1 themselves, inside the sandbox, and any other address through its proxy.
     const address = inVm ? '127.0.0.1' : '127.0.0.2'
@@ -214,7 +223,10 @@ export const agentStepsOn = Effect.gen(function* () {
       portOf
     )
 
-    const running = Effect.map(engine.list({ runnerId, kind: 'agent' }), ([environment]) => environment?.id ?? '')
+    const running = Effect.map(
+      engine.list({ runnerId, kind: 'agent', workUnitId: work.id }),
+      ([environment]) => environment?.id ?? ''
+    )
 
     const model = yield* fakeClaudeModel(calls, {
       address,
@@ -291,7 +303,7 @@ export const agentStepsOn = Effect.gen(function* () {
             ...(outputSubmitted && answersMerged ? { outputMerged: true } : undefined)
           })),
         transcripts: (_work, appended) => Effect.sync(() => void entries.push(...appended)),
-        runAgent: (step, worktree, stepSession, steered, _refused, launched) =>
+        runAgent: (step, worktree, stepSession, steered, _refused, launched, recordOutOfMemory) =>
           execute({
             runnerId: step.lease.leaseOwnerId,
             sharedRunner: false,
@@ -303,6 +315,9 @@ export const agentStepsOn = Effect.gen(function* () {
             launch: {
               brief: step.brief,
               stepCredential: step.stepCredential,
+              ...(step.secrets === undefined ? undefined : { secrets: step.secrets }),
+              ...(step.secretDestinations === undefined ? undefined : { secretDestinations: step.secretDestinations }),
+              ...(step.policies === undefined ? undefined : { policies: step.policies }),
               apiUrl,
               kitmanMcp: { command: onThisMachine(mounted.kitman), args: ['mcp', 'run'] },
               preflight: mcp =>
@@ -326,6 +341,8 @@ export const agentStepsOn = Effect.gen(function* () {
               }
             },
             launched,
+            expectedMemoryMib,
+            recordOutOfMemory,
             ...(executionTimeoutMs === undefined ? undefined : { executionTimeoutMs }),
             ...(steering === undefined
               ? undefined
@@ -363,6 +380,7 @@ export const agentStepsOn = Effect.gen(function* () {
       entries: entries.map(({ event }) => event),
       outputs: kitman.outputs,
       toolOutputs: model.outputs(),
+      toolNamesSeen: model.toolNamesSeen(),
       reportedTokens: model.reported(),
       stepCredential
     }

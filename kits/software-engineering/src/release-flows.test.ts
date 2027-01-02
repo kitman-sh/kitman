@@ -328,4 +328,128 @@ describe('composing a release flow of your own from the shipped Release', () => 
     expect(outputOf(failed.result)).toEqual({ status: 'smoke_failed', tag: 'v0.14.0' })
     expect(released).toEqual([])
   })
+
+  it('the Release Loop reports a failed image build as not_deployed, and deploys with the built digests otherwise', async () => {
+    const commit = 'b'.repeat(40)
+
+    const digests = {
+      'linux/amd64': { api: `sha256:${'1'.repeat(64)}` },
+      'linux/arm64': { api: `sha256:${'2'.repeat(64)}` }
+    }
+
+    const deployInput = { tag: 'v1.4.0', target: 'production' }
+
+    const context = {
+      releaseTrigger: { trigger: 'manual' as const, layer: 'team' as const },
+      repository: {
+        repoBinding: { id: 'repo-1', provider: 'gitlab' as const, host: 'code.example', owner: 'acme', name: 'app' },
+        defaultBranch: 'main'
+      }
+    }
+
+    const failedBuild = await Effect.runPromise(
+      testLoop(loops.deploy, {
+        context,
+        input: deployInput,
+        releaseBuilds: {
+          'built/release-digests': {
+            platforms: ['linux/amd64', 'linux/arm64'],
+            tagCommit: commit,
+            release: { commit },
+            digests: {}
+          }
+        },
+        commands: {
+          'built/build:linux/amd64': {
+            status: 'exited',
+            exitCode: 0,
+            lastLine: 'pushed amd64',
+            outputTail: 'pushed amd64',
+            durationMs: 100
+          },
+          'built/build:linux/arm64': {
+            status: 'exited',
+            exitCode: 1,
+            lastLine: 'linker error',
+            outputTail: 'linker error',
+            durationMs: 100
+          }
+        }
+      })
+    )
+
+    const failedOutput = outputOf(failedBuild.result)
+
+    expect(failedOutput).toMatchObject({
+      status: 'not_deployed',
+      reason: expect.stringMatching(/linux\/arm64.*linker error/su)
+    })
+
+    const releaseReportsFailure = await Effect.runPromise(
+      testLoop(loops.release, {
+        ...script({}),
+        input: { deploy: true, deployTarget: 'production' },
+        children: {
+          'deploy/deploy': {
+            status: failedOutput.status,
+            reason: failedOutput.reason,
+            tag: failedOutput.tag,
+            target: failedOutput.target
+          }
+        }
+      })
+    )
+
+    expect(outputOf(releaseReportsFailure.result)).toMatchObject({
+      status: 'not_deployed',
+      reason: expect.stringMatching(/linux\/arm64.*linker error/su)
+    })
+
+    const builtAndDeployed = await Effect.runPromise(
+      testLoop(loops.deploy, {
+        input: deployInput,
+        context,
+        releaseBuilds: {
+          'built/release-digests': {
+            platforms: ['linux/amd64', 'linux/arm64'],
+            tagCommit: commit,
+            release: { commit },
+            digests: {}
+          },
+          'built/release-digests:built': {
+            platforms: ['linux/amd64', 'linux/arm64'],
+            tagCommit: commit,
+            release: { commit },
+            digests
+          }
+        },
+        commands: {
+          'built/build:linux/amd64': {
+            status: 'exited',
+            exitCode: 0,
+            lastLine: 'pushed amd64',
+            outputTail: 'pushed amd64',
+            durationMs: 100
+          },
+          'built/build:linux/arm64': {
+            status: 'exited',
+            exitCode: 0,
+            lastLine: 'pushed arm64',
+            outputTail: 'pushed arm64',
+            durationMs: 100
+          },
+          'run/command': {
+            status: 'exited',
+            exitCode: 0,
+            lastLine: 'kitman-deploy: deployed v1.4.0',
+            outputTail: 'kitman-deploy: deployed v1.4.0',
+            durationMs: 100
+          }
+        }
+      })
+    )
+
+    expect(outputOf(builtAndDeployed.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+    expect(builtAndDeployed.commandLaunches.find(launch => launch.run === 'deploy')?.digests).toEqual(digests)
+  })
 })

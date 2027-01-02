@@ -2,12 +2,14 @@ import { Elysia } from 'elysia'
 import { ApprovalQueueRoutes } from './routes/approval-queue'
 import { RunnerRoutes } from './routes/runners'
 import { AuditEventRoutes } from './routes/audit-events'
+import { ChoiceRoutes } from './routes/choices'
 import { ChangeRequestRoutes } from './routes/change-requests'
 import { ContextFeedbackRoutes } from './routes/context-feedback'
 import { ContextPackRoutes } from './routes/context-packs'
 import { DecisionRoutes } from './routes/decisions'
 import { DelegatedToolCredentialRoutes } from './routes/delegated-tool-credentials'
 import { GlobalSearchRoutes } from './routes/global-search'
+import { SimilarRoutes } from './routes/similar'
 import { LiveTokenRoutes } from './routes/live-token'
 import { MeRoutes } from './routes/me'
 import { PushRoutes } from './routes/push'
@@ -21,14 +23,25 @@ import { SessionRoutes } from './routes/sessions'
 import { TaskRoutes } from './routes/tasks'
 import { TeamRoutes } from './routes/teams'
 import { TeamTaskRoutes } from './routes/team-tasks'
+import { RelationSuggestionRoutes } from './routes/relation-suggestions'
 import { FollowingRoutes } from './routes/following'
+import { AgentReportRoutes } from './routes/agent-report'
+import { SignalRoutes } from './routes/signals'
+import { FindingRoutes } from './routes/findings'
 import { LoopRoutes } from './routes/loops'
 import { InputDefaultRoutes } from './routes/input-defaults'
+import { ModelProfileRoutes } from './routes/model-profiles'
+import { AgentRuleRoutes } from './routes/agent-rules'
+import { ExperimentRoutes } from './routes/experiments'
+import { AgentResolveRoutes } from './routes/agent-resolve'
+import { ClassifierRoutes } from './routes/classifiers'
 import { ReleaseRoutes } from './routes/releases'
 import { DeployRoutes } from './routes/deploys'
 import { ReviewSubmissionRoutes } from './routes/review-submissions'
 import { MarketplaceRoutes } from './routes/marketplace'
 import { TranscriptRoutes } from './routes/transcripts'
+import { RunPortsRoutes } from './routes/run-ports'
+import { RunTerminalRoutes } from './routes/run-terminal'
 import { RunFileRoutes } from './routes/run-files'
 import { WorkspaceStorageRoutes } from './routes/workspace-storage'
 import { WorkspaceRoutes } from './routes/workspaces'
@@ -75,17 +88,27 @@ export const KitmanApiRoutes = new Elysia()
   .use(ScopeDirectoryRoutes)
   .use(TeamRoutes)
   .use(TeamTaskRoutes)
+  .use(RelationSuggestionRoutes)
   .use(RepoBindingRoutes)
   .use(ReleaseTriggerRoutes)
   .use(InputDefaultRoutes)
+  .use(ModelProfileRoutes)
+  .use(AgentRuleRoutes)
+  .use(ExperimentRoutes)
+  .use(AgentResolveRoutes)
+  .use(ClassifierRoutes)
   .use(ReleaseRoutes)
   .use(DeployRoutes)
   .use(DeliveryTargetRoutes)
   .use(RedactionFindingRoutes)
   .use(GlobalSearchRoutes)
+  .use(SimilarRoutes)
   .use(TaskRoutes)
   .use(FollowingRoutes)
   .use(ChangeRequestRoutes)
+  .use(AgentReportRoutes)
+  .use(SignalRoutes)
+  .use(FindingRoutes)
   .use(DeliveryOperationRoutes)
   .use(ProposalRoutes)
   .use(ApprovalQueueRoutes)
@@ -96,8 +119,11 @@ export const KitmanApiRoutes = new Elysia()
   .use(ContextFeedbackRoutes)
   .use(AuditEventRoutes)
   .use(LoopRoutes)
+  .use(ChoiceRoutes)
   .use(ReviewSubmissionRoutes)
   .use(TranscriptRoutes)
+  .use(RunPortsRoutes)
+  .use(RunTerminalRoutes)
   .use(MarketplaceRoutes)
   .use(RunFileRoutes)
   .use(WorkspaceStorageRoutes)

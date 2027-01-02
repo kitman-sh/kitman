@@ -16,6 +16,7 @@ export const taskRowFixture = (overrides: Partial<typeof tasks.$inferSelect> = {
   acceptanceCriteriaJson: [],
   promise: null,
   outOfScopeJson: [],
+  plannedPathsJson: [],
   domain: null,
   typeId: 'type-feature',
   stateId: 'team-1:Backlog',
@@ -40,6 +41,7 @@ export const taskRowFixture = (overrides: Partial<typeof tasks.$inferSelect> = {
   snoozedUntil: null,
   snoozedBy: null,
   revision: 1,
+  search: '',
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

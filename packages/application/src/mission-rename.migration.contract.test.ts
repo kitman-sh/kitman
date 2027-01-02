@@ -119,7 +119,7 @@ const workUnitsOverdueSinceMigration = '20261220093444_work_units_overdue_since'
 
 const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_turn'
 
-const runDisplaySinceMigration = await Effect.runPromise(migrationNamed('task_category_since'))
+const runDisplaySinceMigration = await Effect.runPromise(migrationNamed('mission_status_since'))
 
 const verifyRequestMigration = '20261209164702_verify_request'
 
@@ -152,6 +152,9 @@ const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('m
 /** Adds the branch syncs the Mission's delivery reads. */
 const branchSyncsMigration = await Effect.runPromise(migrationNamed('branch_syncs'))
 
+/** Adds the Work Unit column an orchestration insert writes. */
+const workUnitOutOfMemoryMigration = await Effect.runPromise(migrationNamed('work_unit_out_of_memory'))
+
 /** Adds the Run column every read and write of a Run names, and the Verification column a retry reads. */
 const runSandboxMigration = await Effect.runPromise(migrationNamed('run_sandbox'))
 
@@ -161,8 +164,36 @@ const blockPoliciesMigration = await Effect.runPromise(migrationNamed('block_pol
 /** Adds the subscription policy columns every read and write of a repository or Run names. */
 const subscriptionPolicyMigration = await Effect.runPromise(migrationNamed('subscription_policy'))
 
-/** Adds the caught_up_days column every read and write of a Workspace names. */
-const workspaceCaughtUpDaysMigration = await Effect.runPromise(migrationNamed('workspace_caught_up_days'))
+/** Adds the caught_up_days column every read and write of a Workspace names (squashed into push_subscription_decisions). */
+const addCaughtUpDays = Effect.gen(function* () {
+  const sql = yield* PgClient.PgClient
+
+  yield* sql`ALTER TABLE "organizations" ADD COLUMN IF NOT EXISTS "caught_up_days" integer DEFAULT 14 NOT NULL`
+})
+
+/** Adds the Team embedding opt-out column every insert into teams names. */
+const teamEmbeddingOptOutMigration = await Effect.runPromise(migrationNamed('team_embedding_opt_out'))
+
+/** Adds the Model Profiles, Agent Rules, flags, Task planned paths, diff stats, Classifiers and run classifications that admission reads. */
+const modelProfilesMigration = await Effect.runPromise(migrationNamed('model_profiles'))
+
+const agentRulesMigration = await Effect.runPromise(migrationNamed('agent_rules'))
+
+const agentRuleFlagsMigration = await Effect.runPromise(migrationNamed('agent_rule_flags'))
+
+const taskPlannedPathsMigration = await Effect.runPromise(migrationNamed('task_planned_paths'))
+
+const runDiffStatsMigration = await Effect.runPromise(migrationNamed('run_diff_stats'))
+
+const classifiersMigration = await Effect.runPromise(migrationNamed('classifiers'))
+
+const runClassificationsMigration = await Effect.runPromise(migrationNamed('run_classifications'))
+
+const taskClassifierCorrectionsMigration = await Effect.runPromise(migrationNamed('task_classifier_corrections'))
+
+const stepAttemptWaitingForMigration = await Effect.runPromise(migrationNamed('step_attempt_waiting_for'))
+
+const signalsMigration = await Effect.runPromise(migrationNamed('signals'))
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
@@ -302,11 +333,10 @@ contract('the Mission rename migration', () => {
               heldRefusedPushesMigration,
               runSandboxMigration,
               blockPoliciesMigration,
-              subscriptionPolicyMigration,
-              workspaceCaughtUpDaysMigration
+              subscriptionPolicyMigration
             ],
             name => migrations.apply(name)
-          )
+          ).pipe(Effect.andThen(addCaughtUpDays))
         )
       )
 
@@ -377,7 +407,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, display times, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins, Run sandboxes and subscription policy. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, display times, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins, Run sandboxes, subscription policy and Team embedding opt-out. */
   const later = [
     eventSequenceMigration,
     '20261209113502_event_wait_kind',
@@ -401,7 +431,18 @@ contract('the Mission rename runbook', () => {
     runSandboxMigration,
     blockPoliciesMigration,
     subscriptionPolicyMigration,
-    workspaceCaughtUpDaysMigration
+    workUnitOutOfMemoryMigration,
+    modelProfilesMigration,
+    agentRulesMigration,
+    teamEmbeddingOptOutMigration,
+    agentRuleFlagsMigration,
+    taskPlannedPathsMigration,
+    runDiffStatsMigration,
+    classifiersMigration,
+    runClassificationsMigration,
+    taskClassifierCorrectionsMigration,
+    stepAttemptWaitingForMigration,
+    signalsMigration
   ]
 
   const check = run(missionCutoverCheck([]))
@@ -422,6 +463,7 @@ contract('the Mission rename runbook', () => {
         run(
           Effect.gen(function* () {
             yield* Effect.flatMap(Migrations, migrations => Effect.forEach(later, name => migrations.apply(name)))
+            yield* addCaughtUpDays
 
             const db = yield* KitmanDb
             const now = toDate(wallClockMillis())

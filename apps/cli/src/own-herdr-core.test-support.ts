@@ -1,6 +1,7 @@
 import { runProcess } from '@kitman/agent-runtime/command'
 import { optionalEnv } from '@kitman/agent-runtime/env'
 import { HerdrCore, herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
+import { herdrCoreServerShutdown, stopUnreferencedShutdownMarkers } from '@kitman/agent-runtime/step-herdr-core'
 import * as Config from 'effect/Config'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
@@ -8,6 +9,9 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
+import { quoteExecStopArg } from './systemd-owner-cleanup.test-support'
+
+const cleanupScript = `${import.meta.dirname}/systemd-owner-cleanup.test-support.ts`
 
 const Status = Schema.fromJsonString(Schema.Struct({ live: Schema.Int, finished: Schema.Int }))
 
@@ -85,6 +89,50 @@ export const ownHerdrCore = Effect.gen(function* () {
   }
 
   const states = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${yield* Config.String('HOME')}/.local/state`
+  const stateDir = `${states}/herdr-core/${session}`
+  const runtimeHome = yield* optionalEnv('XDG_RUNTIME_DIR')
+  const socketPath = runtimeHome === undefined ? undefined : `${runtimeHome}/herdr-core/${session}.sock`
+  const herdrCoreBin = Bun.which('herdr-core') ?? 'herdr-core'
+
+  if (process.platform === 'linux' && socketPath !== undefined) {
+    const owner = `kitman-herdr-owner-${session}.service`
+
+    const cleanup = [
+      quoteExecStopArg(process.execPath),
+      quoteExecStopArg(cleanupScript),
+      'herdr-core',
+      quoteExecStopArg(session),
+      quoteExecStopArg(stateDir),
+      quoteExecStopArg(socketPath),
+      quoteExecStopArg(herdrCoreBin)
+    ].join(' ')
+
+    const startedOwner = yield* runProcess(
+      [
+        'systemd-run',
+        '--user',
+        '--quiet',
+        '--collect',
+        `--unit=${owner}`,
+        '--property=TimeoutStopSec=30',
+        `--property=ExecStopPost=:-${cleanup}`,
+        '--',
+        '/usr/bin/tail',
+        `--pid=${process.pid}`,
+        '--follow',
+        '/dev/null'
+      ],
+      { timeout: '10 seconds' }
+    ).pipe(
+      Effect.map(({ exitCode }) => exitCode === 0),
+      Effect.orElseSucceed(() => false)
+    )
+
+    if (startedOwner)
+      yield* Effect.addFinalizer(() =>
+        Effect.ignore(runProcess(['systemctl', '--user', 'stop', owner], { timeout: '10 seconds' }))
+      )
+  }
 
   const run = (...args: readonly string[]) =>
     runProcess(['herdr-core', ...args], { env, extendEnv: false, timeout: '1 minute' }).pipe(
@@ -104,8 +152,20 @@ export const ownHerdrCore = Effect.gen(function* () {
 
   yield* Effect.acquireRelease(requireNoTerminals, () =>
     requireNoTerminals.pipe(
-      Effect.andThen(run('server', 'stop')),
-      Effect.andThen(fs.remove(`${states}/herdr-core/${session}`, { recursive: true, force: true })),
+      Effect.andThen(
+        Effect.gen(function* () {
+          const shutdown = yield* herdrCoreServerShutdown(env, session)
+
+          yield* run('server', 'stop').pipe(
+            Effect.ensuring(
+              shutdown === undefined
+                ? Effect.void
+                : stopUnreferencedShutdownMarkers(shutdown.markers, { waitForServeUnit: shutdown.serveUnit })
+            )
+          )
+        })
+      ),
+      Effect.andThen(fs.remove(stateDir, { recursive: true, force: true })),
       Effect.orDie
     )
   )

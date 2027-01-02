@@ -442,6 +442,163 @@ contract('Mission delivery grants on Postgres', () => {
       })
     )
 
+    it.effect(
+      'keeps an unrevoked tag/deploy grant alive at completion when a completing merge is pending, and revokes on cancel or reopen',
+      () =>
+        Effect.gen(function* () {
+          const { workspaceId, asAda, target } = yield* workspace('Completing-Release')
+          const commands = yield* MissionCommands
+          const queries = yield* MissionQueries
+          const tasks = yield* TaskCommands
+          const sql = yield* PgClient.PgClient
+          const repoId = `${workspaceId}-repo`
+          const crId = `${workspaceId}-cr`
+          const revision = 'd'.repeat(40)
+          const now = new Date()
+
+          const [team] = (yield* (yield* TeamQueries).list({ workspaceId })).items
+
+          if (team === undefined) return expect.unreachable('the Workspace has a Team')
+
+          const finalTask = yield* tasks.create({
+            workspaceId,
+            teamId: team.id,
+            title: 'Final',
+            projectId: target.projectId,
+            origin: { kind: 'manual' },
+            actor: asAda
+          })
+
+          yield* sql`UPDATE missions SET release_trigger = 'manual' WHERE id = ${target.projectId}`
+          yield* sql`INSERT INTO repo_bindings (id, workspace_id, provider, host, owner, name, default_target_branch, created_at, updated_at)
+          VALUES (${repoId}, ${workspaceId}, 'gitlab', 'gitlab.com', ${workspaceId}, 'platform', 'main', ${now}, ${now})`
+          yield* sql`INSERT INTO change_requests (id, workspace_id, team_id, repo_binding_id, provider, host, owner, repository_name, provider_repository_id, url, external_id, title, source_branch, target_branch, status, merge_revision, merged_at, last_observed_at, created_by_actor_type, created_by_actor_id, created_at, updated_at)
+          VALUES (${crId}, ${workspaceId}, ${team.id}, ${repoId}, 'gitlab', 'gitlab.com', ${workspaceId}, 'platform', '1', 'https://gitlab.com/a/b/-/merge_requests/1', '1', 'Final MR', 'feat/final', 'main', 'merged', ${revision}, ${now}, ${now}, 'human', 'u', ${now}, ${now})`
+          yield* sql`INSERT INTO change_request_tasks (change_request_id, task_id, workspace_id, linked_by_actor_type, linked_by_actor_id, created_at, updated_at)
+          VALUES (${crId}, ${finalTask.id}, ${workspaceId}, 'human', 'u', ${now}, ${now})`
+
+          // Seed an active pm-mission Run driving the Mission so the grant stays alive until pm-mission drains it.
+          const pmRunId = `${workspaceId}-pm`
+
+          yield* sql`INSERT INTO runs (id, workspace_id, team_id, loop_id, role, status, resource_version, claimable, input_json, state_json, context_json, trigger_json, created_at, updated_at)
+          VALUES (
+            ${pmRunId}, ${workspaceId}, ${team.id}, 'pm-mission', 'orchestrator', 'running', 1, false, '{}'::jsonb, '{}'::jsonb,
+            ${JSON.stringify({ mission: { id: target.projectId, name: 'Completing' } })}::jsonb,
+            '{"kind":"manual","metadata":{}}'::jsonb, ${now}, ${now}
+          )`
+          yield* sql`UPDATE missions SET pm_child_run_id = ${pmRunId} WHERE id = ${target.projectId}`
+
+          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'tag' })
+          yield* commands.update({ ...target, status: 'completed', actor: asAda })
+
+          expect((yield* queries.get(target)).status).toBe('completed')
+          expect(yield* queries.deliveryGrant(target)).toEqual({ active: false })
+          expect(yield* grantRows(target.projectId)).toEqual([
+            expect.objectContaining({ revoked: false, revoked_reason: null })
+          ])
+
+          // Explicit human revocation still succeeds while the Mission is completed and the grant is unrevoked.
+          expect(yield* commands.revokeDeliveryGrant({ ...target, actor: asAda })).toEqual({ active: false })
+          expect(yield* grantRows(target.projectId)).toEqual([
+            expect.objectContaining({ revoked: true, revoked_reason: 'Revoked' })
+          ])
+
+          // Reopening a completed Mission with an unrevoked completing-merge grant revokes it.
+          yield* commands.update({ ...target, status: 'active', actor: asAda })
+          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'tag' })
+          yield* commands.update({ ...target, status: 'completed', actor: asAda })
+          expect(yield* grantRows(target.projectId)).toEqual([
+            expect.objectContaining({ revoked: true, revoked_reason: 'Revoked' }),
+            expect.objectContaining({ revoked: false, revoked_reason: null })
+          ])
+
+          yield* commands.update({ ...target, status: 'active', actor: asAda })
+          expect(yield* grantRows(target.projectId)).toEqual([
+            expect.objectContaining({ revoked: true, revoked_reason: 'Revoked' }),
+            expect.objectContaining({ revoked: true, revoked_reason: 'The Mission ended' })
+          ])
+
+          // Canceling always revokes immediately even with a pending completing merge and active pm-mission.
+          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'tag' })
+          yield* commands.update({ ...target, status: 'canceled', actor: asAda })
+          expect(yield* grantRows(target.projectId)).toEqual([
+            expect.objectContaining({ revoked: true, revoked_reason: 'Revoked' }),
+            expect.objectContaining({ revoked: true, revoked_reason: 'The Mission ended' }),
+            expect.objectContaining({ revoked: true, revoked_reason: 'The Mission ended' })
+          ])
+        })
+    )
+
+    it.effect(
+      'revokes immediately on completion when the grant is expired, the trigger is not manual, or no pm-mission runs',
+      () =>
+        Effect.gen(function* () {
+          const { workspaceId, asAda, target } = yield* workspace('Completing-Revoked')
+          const commands = yield* MissionCommands
+          const tasks = yield* TaskCommands
+          const sql = yield* PgClient.PgClient
+          const repoId = `${workspaceId}-repo`
+          const crId = `${workspaceId}-cr`
+          const revision = 'e'.repeat(40)
+          const now = new Date()
+
+          const [team] = (yield* (yield* TeamQueries).list({ workspaceId })).items
+
+          if (team === undefined) return expect.unreachable('the Workspace has a Team')
+
+          const finalTask = yield* tasks.create({
+            workspaceId,
+            teamId: team.id,
+            title: 'Final',
+            projectId: target.projectId,
+            origin: { kind: 'manual' },
+            actor: asAda
+          })
+
+          yield* sql`INSERT INTO repo_bindings (id, workspace_id, provider, host, owner, name, default_target_branch, created_at, updated_at)
+          VALUES (${repoId}, ${workspaceId}, 'gitlab', 'gitlab.com', ${workspaceId}, 'platform', 'main', ${now}, ${now})`
+          yield* sql`INSERT INTO change_requests (id, workspace_id, team_id, repo_binding_id, provider, host, owner, repository_name, provider_repository_id, url, external_id, title, source_branch, target_branch, status, merge_revision, merged_at, last_observed_at, created_by_actor_type, created_by_actor_id, created_at, updated_at)
+          VALUES (${crId}, ${workspaceId}, ${team.id}, ${repoId}, 'gitlab', 'gitlab.com', ${workspaceId}, 'platform', '1', 'https://gitlab.com/a/b/-/merge_requests/1', '1', 'Final MR', 'feat/final', 'main', 'merged', ${revision}, ${now}, ${now}, 'human', 'u', ${now}, ${now})`
+          yield* sql`INSERT INTO change_request_tasks (change_request_id, task_id, workspace_id, linked_by_actor_type, linked_by_actor_id, created_at, updated_at)
+          VALUES (${crId}, ${finalTask.id}, ${workspaceId}, 'human', 'u', ${now}, ${now})`
+
+          // 1. No active pm-mission -> revoked immediately even under manual trigger.
+          yield* sql`UPDATE missions SET release_trigger = 'manual' WHERE id = ${target.projectId}`
+          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'tag' })
+          yield* commands.update({ ...target, status: 'completed', actor: asAda })
+          expect(yield* grantRows(target.projectId)).toEqual([
+            expect.objectContaining({ revoked: true, revoked_reason: 'The Mission ended' })
+          ])
+
+          // 2. Active pm-mission, non-manual release trigger -> revoked immediately.
+          const pmRunId = `${workspaceId}-pm`
+
+          yield* sql`INSERT INTO runs (id, workspace_id, team_id, loop_id, role, status, resource_version, claimable, input_json, state_json, context_json, trigger_json, created_at, updated_at)
+          VALUES (
+            ${pmRunId}, ${workspaceId}, ${team.id}, 'pm-mission', 'orchestrator', 'running', 1, false, '{}'::jsonb, '{}'::jsonb,
+            ${JSON.stringify({ mission: { id: target.projectId, name: 'NonManual' } })}::jsonb,
+            '{"kind":"manual","metadata":{}}'::jsonb, ${now}, ${now}
+          )`
+          yield* sql`UPDATE missions SET status = 'active', release_trigger = 'merge', pm_child_run_id = ${pmRunId} WHERE id = ${target.projectId}`
+          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'tag' })
+          yield* commands.update({ ...target, status: 'completed', actor: asAda })
+          expect((yield* grantRows(target.projectId)).at(-1)).toMatchObject({
+            revoked: true,
+            revoked_reason: 'The Mission ended'
+          })
+
+          // 3. Already-expired grant under manual trigger + active pm-mission -> revoked immediately.
+          yield* sql`UPDATE missions SET status = 'active', release_trigger = 'manual' WHERE id = ${target.projectId}`
+          yield* commands.setDeliveryGrant({ ...target, actor: asAda, ceiling: 'tag' })
+          yield* sql`UPDATE mission_delivery_grants SET expires_at = ${toDate(0)} WHERE mission_id = ${target.projectId} AND revoked_at IS NULL`
+          yield* commands.update({ ...target, status: 'completed', actor: asAda })
+          expect((yield* grantRows(target.projectId)).at(-1)).toMatchObject({
+            revoked: true,
+            revoked_reason: 'The Mission ended'
+          })
+        })
+    )
+
     it.effect("ends the grant when the Mission's lead changes, and no other edit ends it", () =>
       Effect.gen(function* () {
         const { ben, dee, asAda, target } = yield* workspace('Lead-changed')

@@ -1,0 +1,564 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c6a07366-b578-41c2-853f-655ee3a50b42",
+  "prevIds": [
+    "4fe470da-6804-4877-b88d-28929b7f7e5c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "embedders"
+      ],
+      "writes": [
+        "s|tbl|public.embedders",
+        "n|tbl|public.embedders",
+        "e|tbl|public.embedders",
+        "n|rel|public.embedders",
+        "n|type|public.embedders",
+        "n|rel|public.embedders_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_embedder_selection"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_embedder_selection",
+        "n|tbl|public.workspace_embedder_selection",
+        "e|tbl|public.workspace_embedder_selection",
+        "n|rel|public.workspace_embedder_selection",
+        "n|type|public.workspace_embedder_selection",
+        "n|rel|public.workspace_embedder_selection_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "embedders",
+        "embedders_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.embedders_workspace_id_idx",
+        "n|idx|public.embedders_workspace_id_idx",
+        "e|idx|public.embedders_workspace_id_idx",
+        "n|rel|public.embedders_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.embedders",
+        "n|sch|public",
+        "n|col|public.embedders.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "embedders",
+        "embedders_workspace_space_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.embedders_workspace_space_key_idx",
+        "n|idx|public.embedders_workspace_space_key_idx",
+        "e|idx|public.embedders_workspace_space_key_idx",
+        "n|rel|public.embedders_workspace_space_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.embedders",
+        "n|sch|public",
+        "n|col|public.embedders.workspace_id",
+        "n|col|public.embedders.space_key"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "embedders"
+      ],
+      "writes": [
+        "s|fk|public.embedders.embedders_workspace_id_organizations_id_fkey",
+        "n|fk|public.embedders.embedders_workspace_id_organizations_id_fkey",
+        "e|fk|public.embedders.embedders_workspace_id_organizations_id_fkey",
+        "n|con|public.embedders.embedders_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.embedders",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.embedders.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_embedder_selection"
+      ],
+      "writes": [
+        "s|fk|public.workspace_embedder_selection.workspace_embedder_selection_workspace_id_organizations_id_fkey",
+        "n|fk|public.workspace_embedder_selection.workspace_embedder_selection_workspace_id_organizations_id_fkey",
+        "e|fk|public.workspace_embedder_selection.workspace_embedder_selection_workspace_id_organizations_id_fkey",
+        "n|con|public.workspace_embedder_selection.workspace_embedder_selection_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_embedder_selection",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.workspace_embedder_selection.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_embedder_selection"
+      ],
+      "writes": [
+        "s|fk|public.workspace_embedder_selection.workspace_embedder_selection_embedder_id_embedders_id_fkey",
+        "n|fk|public.workspace_embedder_selection.workspace_embedder_selection_embedder_id_embedders_id_fkey",
+        "e|fk|public.workspace_embedder_selection.workspace_embedder_selection_embedder_id_embedders_id_fkey",
+        "n|con|public.workspace_embedder_selection.workspace_embedder_selection_embedder_id_embedders_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_embedder_selection",
+        "n|sch|public",
+        "n|tbl|public.embedders",
+        "n|sch|public",
+        "n|col|public.workspace_embedder_selection.embedder_id",
+        "n|col|public.embedders.id",
+        "e|uniqueness|public.embedders.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "embedders",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_embedder_selection",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "space_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "dimensions",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "embedder_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "saved_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "saved_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "embedders_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "embedders_workspace_space_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "space_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "embedders_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "workspace_embedder_selection_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "workspace_embedder_selection_embedder_id_embedders_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "embedder_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "embedders",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "embedders_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_embedder_selection",
+        "name": "workspace_embedder_selection_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "embedders_state_check",
+        "value": "\"state\" IN ('backfilling', 'active', 'retired')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "embedders",
+        "name": "embedders_dimensions_check",
+        "value": "\"dimensions\" BETWEEN 1 AND 4000",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
