@@ -29,12 +29,13 @@ import {
   type SignalDb,
   type SignalValueInput
 } from '@kitman/db/signals'
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { eq, and, count, desc, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { experimentHasNeighbourExamplesArm } from './experiment-assignment'
 import { resolveProgramAgentWithProvenance } from './loop-catalog'
+import { emitOrSupersedeAttemptPriceSignalIn } from './model-price'
 import { rootContinuationRunId } from './review-findings'
 
 const decodeChoiceRecord = Schema.decodeUnknownOption(ChoiceRecord)
@@ -62,6 +63,7 @@ export interface AttemptSignalSource {
   readonly teamId: string | null
   readonly status: string
   readonly choiceRecordJson: ChoiceRecord | null
+  readonly launchJson?: { readonly harness?: string | null; readonly ranModel?: string | null } | null | undefined
   readonly tokensReported: boolean | null
   readonly inputTokens: number | null
   readonly outputTokens: number | null
@@ -194,17 +196,20 @@ export const emitAttemptEndedSignalsIn = (
       source,
       key: attempt.id
     })
+
+    yield* emitOrSupersedeAttemptPriceSignalIn(tx, attempt, endedAt, source)
   })
 
 /**
- * Supersedes already-emitted token Signals when a late token report arrives for an ended StepAttempt.
+ * Supersedes already-emitted token and `price.usd` Signals when a late token or `ranModel` report arrives for an ended StepAttempt.
  */
 export const supersedeAttemptTokenSignalsIn = (
   tx: SignalDb,
   attempt: Pick<
     AttemptSignalSource,
     'id' | 'workspaceId' | 'teamId' | 'tokensReported' | 'inputTokens' | 'outputTokens' | 'cachedTokens' | 'completedAt'
-  >,
+  > &
+    Partial<Pick<AttemptSignalSource, 'choiceRecordJson' | 'launchJson'>>,
   at: Date
 ) =>
   Effect.gen(function* () {
@@ -223,6 +228,28 @@ export const supersedeAttemptTokenSignalsIn = (
         source: 'attempt.tokens_reported',
         key: attempt.id
       })
+
+    let choiceRecordJson = attempt.choiceRecordJson
+    let launchJson = attempt.launchJson
+
+    if (choiceRecordJson === undefined) {
+      const [row] = yield* tx
+        .select({ choiceRecordJson: stepAttempts.choiceRecordJson, launchJson: stepAttempts.launchJson })
+        .from(stepAttempts)
+        .where(eq(stepAttempts.id, attempt.id))
+        .limit(1)
+
+      if (row === undefined) return
+      choiceRecordJson = row.choiceRecordJson
+      launchJson = launchJson ?? row.launchJson
+    }
+
+    yield* emitOrSupersedeAttemptPriceSignalIn(
+      tx,
+      { ...attempt, choiceRecordJson: choiceRecordJson ?? null, launchJson: launchJson ?? null },
+      at,
+      'attempt.tokens_reported'
+    )
   })
 
 /**

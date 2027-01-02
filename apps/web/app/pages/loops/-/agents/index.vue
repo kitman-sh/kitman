@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import AgentCatalog from '~/components/loops/AgentCatalog.vue'
 import AgentRuleCatalog from '~/components/loops/AgentRuleCatalog.vue'
+import BudgetCatalog from '~/components/loops/BudgetCatalog.vue'
 import ClassifierCatalog from '~/components/loops/ClassifierCatalog.vue'
 import ExperimentCatalog from '~/components/loops/ExperimentCatalog.vue'
+import ModelPriceCatalog from '~/components/loops/ModelPriceCatalog.vue'
 import ModelProfileCatalog from '~/components/loops/ModelProfileCatalog.vue'
 import TeamScopeSelect from '~/components/shell/TeamScopeSelect.vue'
 import { agentListTab } from '~/utils/agent-catalog'
@@ -50,6 +52,8 @@ definePageMeta({ layout: 'dashboard' })
         <ClassifierCatalog v-else-if="tab === 'classifiers'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
         <AgentRuleCatalog v-else-if="tab === 'rules'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
         <ExperimentCatalog v-else-if="tab === 'experiments'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
+        <ModelPriceCatalog v-else-if="tab === 'prices'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
+        <BudgetCatalog v-else-if="tab === 'budgets'" :workspace-id="workspaceId" :team-id="routeTeam.teamId.value" :team-name="routeTeam.team.value?.name" />
       </main>
     </template>
   </UDashboardPanel>

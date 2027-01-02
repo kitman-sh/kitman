@@ -12255,6 +12255,182 @@ true
 ],
 "additionalProperties": false
 },
+"budgetHistory.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"name"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"budgetHistory.output": {
+"type": "object",
+"properties": {
+"budgetId": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"deleted": {
+"type": "boolean"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"budgetId": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"action": {
+"type": "string",
+"enum": [
+"created",
+"updated",
+"deleted"
+]
+},
+"amountUsd": {
+"type": "number",
+"exclusiveMinimum": 0
+},
+"period": {
+"type": "string",
+"enum": [
+"day",
+"week",
+"month"
+]
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"budgetId",
+"owner",
+"name",
+"revision",
+"action",
+"amountUsd",
+"period",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"budgetId",
+"owner",
+"name",
+"deleted",
+"items"
+],
+"additionalProperties": false
+},
 "changeTeamTaskState.input": {
 "type": "object",
 "additionalProperties": false,
@@ -36231,6 +36407,20 @@ true
 },
 "repoBindingId": {
 "type": "string"
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
 }
 }
 },
@@ -37524,6 +37714,96 @@ true
 "required": [
 "id",
 "owner",
+"revision",
+"deleted",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+},
+"deleteBudget.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"name"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"deleteBudget.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"deleted": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"name",
 "revision",
 "deleted",
 "createdBy",
@@ -45767,6 +46047,9 @@ true
 },
 {
 "type": "number"
+},
+{
+"type": "boolean"
 },
 {
 "type": "array",
@@ -77012,6 +77295,192 @@ true
 ],
 "additionalProperties": false
 },
+"listBudgets.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"listBudgets.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"amountUsd": {
+"type": "number",
+"exclusiveMinimum": 0
+},
+"period": {
+"type": "string",
+"enum": [
+"day",
+"week",
+"month"
+]
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"shadowedByTeam": {
+"type": "boolean"
+},
+"status": {
+"type": "object",
+"properties": {
+"periodStart": {
+"type": "string",
+"format": "date-time"
+},
+"periodEnd": {
+"type": "string",
+"format": "date-time"
+},
+"spentUsd": {
+"type": "number",
+"minimum": 0
+},
+"remainingUsd": {
+"type": "number"
+},
+"spentShare": {
+"type": "number",
+"minimum": 0
+},
+"complete": {
+"type": "boolean"
+},
+"unpriced": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"priced": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"periodStart",
+"periodEnd",
+"spentUsd",
+"remainingUsd",
+"spentShare",
+"complete",
+"unpriced",
+"priced"
+],
+"additionalProperties": false
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"name",
+"amountUsd",
+"period",
+"revision",
+"createdBy",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"items"
+],
+"additionalProperties": false
+},
 "listChangeRequestReviewComments.input": {
 "type": "object",
 "additionalProperties": false,
@@ -88690,6 +89159,206 @@ null
 "items"
 ],
 "additionalProperties": true
+},
+"listModelPrices.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+}
+}
+}
+}
+},
+"listModelPrices.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"aliases": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"contextWindow": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"asOf": {
+"type": "string"
+},
+"source": {
+"type": "string"
+},
+"catalogueVersion": {
+"type": "string"
+},
+"effective": {
+"type": "object",
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"output": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"cache": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
+"hasOverrides": {
+"type": "boolean"
+}
+},
+"required": [
+"harness",
+"model",
+"aliases",
+"catalogueVersion",
+"effective",
+"hasOverrides"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"catalogueVersion",
+"items"
+],
+"additionalProperties": false
 },
 "listModelProfiles.input": {
 "type": "object",
@@ -117474,6 +118143,169 @@ false
 ],
 "additionalProperties": false
 },
+"modelPriceHistory.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"model"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"profile": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+}
+}
+}
+}
+},
+"modelPriceHistory.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string"
+},
+"canonicalModel": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string"
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"overrideId": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"overrideId",
+"owner",
+"model",
+"prices",
+"revision",
+"createdBy",
+"createdAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"model",
+"canonicalModel",
+"items"
+],
+"additionalProperties": false
+},
 "modelProfileHistory.input": {
 "type": "object",
 "additionalProperties": false,
@@ -119064,6 +119896,359 @@ false
 "runId",
 "runnerId",
 "mode"
+],
+"additionalProperties": false
+},
+"overrideModelPrice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"model",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"profile": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+}
+}
+},
+"overrideModelPrice.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"canonicalModel": {
+"type": "string"
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string"
+},
+"catalogueVersion": {
+"type": "string"
+},
+"catalogue": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"aliases": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"contextWindow": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"asOf": {
+"type": "string",
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+},
+"source": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"id",
+"harness",
+"model",
+"aliases",
+"prices",
+"asOf",
+"source"
+],
+"additionalProperties": false
+},
+"effective": {
+"type": "object",
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"output": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"cache": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
+"overrides": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"currentRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"model",
+"prices",
+"revision",
+"currentRevisionId",
+"createdBy",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"model",
+"canonicalModel",
+"catalogueVersion",
+"effective",
+"overrides"
 ],
 "additionalProperties": false
 },
@@ -138454,6 +139639,20 @@ true
 },
 "repoBindingId": {
 "type": "string"
+},
+"input": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"personsWords": {
+"type": "string",
+"maxLength": 1000,
+"description": "Required from an agent acting for the person who signed it in: what that person said in this conversation that decided this, in their own words, such as \\"accept it for me\\". Never write it for them: ask when they have not said it. A person signed in as themselves leaves it out."
+}
+},
+"additionalProperties": false
 }
 }
 },
@@ -146640,6 +147839,9 @@ null
 },
 {
 "type": "number"
+},
+{
+"type": "boolean"
 },
 {
 "type": "array",
@@ -155609,6 +156811,214 @@ null
 "hosting",
 "stored",
 "agentFeedbackBugs"
+],
+"additionalProperties": false
+},
+"setBudget.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"name",
+"input"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"input": {
+"type": "object",
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"amountUsd": {
+"type": "number",
+"exclusiveMinimum": 0
+},
+"period": {
+"type": "string",
+"enum": [
+"day",
+"week",
+"month"
+]
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+}
+},
+"required": [
+"amountUsd",
+"period"
+],
+"additionalProperties": false
+}
+}
+},
+"setBudget.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"amountUsd": {
+"type": "number",
+"exclusiveMinimum": 0
+},
+"period": {
+"type": "string",
+"enum": [
+"day",
+"week",
+"month"
+]
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"shadowedByTeam": {
+"type": "boolean"
+},
+"status": {
+"type": "object",
+"properties": {
+"periodStart": {
+"type": "string",
+"format": "date-time"
+},
+"periodEnd": {
+"type": "string",
+"format": "date-time"
+},
+"spentUsd": {
+"type": "number",
+"minimum": 0
+},
+"remainingUsd": {
+"type": "number"
+},
+"spentShare": {
+"type": "number",
+"minimum": 0
+},
+"complete": {
+"type": "boolean"
+},
+"unpriced": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"priced": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"periodStart",
+"periodEnd",
+"spentUsd",
+"remainingUsd",
+"spentShare",
+"complete",
+"unpriced",
+"priced"
+],
+"additionalProperties": false
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"name",
+"amountUsd",
+"period",
+"revision",
+"createdBy",
+"createdAt",
+"updatedAt"
 ],
 "additionalProperties": false
 },
@@ -169442,6 +170852,178 @@ null
 "flags",
 "createdBy",
 "createdAt"
+],
+"additionalProperties": false
+},
+"showBudget.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"name"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"showBudget.output": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80,
+"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+},
+"amountUsd": {
+"type": "number",
+"exclusiveMinimum": 0
+},
+"period": {
+"type": "string",
+"enum": [
+"day",
+"week",
+"month"
+]
+},
+"match": {
+"type": "object",
+"properties": {
+"agent": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+},
+"exact": {
+"type": "boolean"
+},
+"loop": {
+"type": "string",
+"minLength": 1,
+"maxLength": 120
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"shadowedByTeam": {
+"type": "boolean"
+},
+"status": {
+"type": "object",
+"properties": {
+"periodStart": {
+"type": "string",
+"format": "date-time"
+},
+"periodEnd": {
+"type": "string",
+"format": "date-time"
+},
+"spentUsd": {
+"type": "number",
+"minimum": 0
+},
+"remainingUsd": {
+"type": "number"
+},
+"spentShare": {
+"type": "number",
+"minimum": 0
+},
+"complete": {
+"type": "boolean"
+},
+"unpriced": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"priced": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"periodStart",
+"periodEnd",
+"spentUsd",
+"remainingUsd",
+"spentShare",
+"complete",
+"unpriced",
+"priced"
+],
+"additionalProperties": false
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"name",
+"amountUsd",
+"period",
+"revision",
+"createdBy",
+"createdAt",
+"updatedAt"
 ],
 "additionalProperties": false
 },
@@ -190661,6 +192243,346 @@ true
 "interruptions"
 ],
 "additionalProperties": true
+},
+"showModelPrice.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"model"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64
+},
+"profile": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+}
+}
+}
+}
+},
+"showModelPrice.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"canonicalModel": {
+"type": "string"
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string"
+},
+"catalogueVersion": {
+"type": "string"
+},
+"catalogue": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"aliases": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"contextWindow": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"asOf": {
+"type": "string",
+"pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+},
+"source": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"id",
+"harness",
+"model",
+"aliases",
+"prices",
+"asOf",
+"source"
+],
+"additionalProperties": false
+},
+"effective": {
+"type": "object",
+"properties": {
+"input": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"output": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+},
+"cache": {
+"type": "object",
+"properties": {
+"usdPerMillion": {
+"type": "number",
+"minimum": 0
+},
+"layer": {
+"type": "string",
+"enum": [
+"team_profile",
+"team_model",
+"workspace_profile",
+"workspace_model",
+"catalogue"
+]
+},
+"overrideRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"catalogueVersion": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"usdPerMillion",
+"layer"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
+"overrides": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"owner": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string",
+"minLength": 1
+},
+"teamId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"workspaceId"
+],
+"additionalProperties": false
+},
+"profileId": {
+"type": "string",
+"minLength": 1
+},
+"profileName": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+},
+"model": {
+"type": "string",
+"minLength": 1
+},
+"prices": {
+"type": "object",
+"properties": {
+"input": {
+"type": "number",
+"minimum": 0
+},
+"output": {
+"type": "number",
+"minimum": 0
+},
+"cache": {
+"type": "number",
+"minimum": 0
+}
+},
+"additionalProperties": false
+},
+"revision": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"currentRevisionId": {
+"type": "string",
+"minLength": 1
+},
+"createdBy": {
+"type": "string",
+"minLength": 1
+},
+"createdAt": {
+"type": "string",
+"format": "date-time"
+},
+"updatedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"owner",
+"model",
+"prices",
+"revision",
+"currentRevisionId",
+"createdBy",
+"createdAt",
+"updatedAt"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"model",
+"canonicalModel",
+"catalogueVersion",
+"effective",
+"overrides"
+],
+"additionalProperties": false
 },
 "showModelProfile.input": {
 "type": "object",
@@ -227765,6 +229687,7 @@ true
 "tokens.input",
 "tokens.output",
 "tokens.cache",
+"price.usd",
 "latency.ms",
 "served",
 "failed.reason",
@@ -227864,6 +229787,7 @@ true
 "tokens.input",
 "tokens.output",
 "tokens.cache",
+"price.usd",
 "latency.ms",
 "served",
 "failed.reason",
@@ -227952,6 +229876,7 @@ true
 "tokens.input",
 "tokens.output",
 "tokens.cache",
+"price.usd",
 "latency.ms",
 "served",
 "failed.reason",
@@ -250661,6 +252586,307 @@ null
 },
 "required": [
 "ok"
+],
+"additionalProperties": false
+},
+"viewQuota.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"teamId": {
+"type": "string",
+"minLength": 1
+},
+"harness": {
+"type": "string",
+"minLength": 1
+}
+}
+}
+}
+},
+"viewQuota.output": {
+"type": "object",
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"teamId": {
+"type": "string"
+},
+"accountGrouping": {
+"type": "string",
+"enum": [
+"per Runner"
+]
+},
+"accountIdentity": {
+"type": "string",
+"enum": [
+"unavailable"
+]
+},
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"runnerId": {
+"type": "string"
+},
+"runnerName": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": [
+"string",
+"null"
+]
+},
+"account": {
+"type": "object",
+"properties": {
+"label": {
+"type": "string",
+"enum": [
+"per Runner"
+]
+},
+"identity": {
+"type": "string",
+"enum": [
+"unavailable"
+]
+}
+},
+"required": [
+"label",
+"identity"
+],
+"additionalProperties": false
+},
+"currentHold": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"harness": {
+"type": "string"
+},
+"model": {
+"type": [
+"string",
+"null"
+]
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"reason": {
+"type": "string",
+"enum": [
+"out_of_quota",
+"rate_limited",
+"login_refused",
+"failed_to_start"
+]
+},
+"until": {
+"type": "string",
+"format": "date-time"
+},
+"quotaResetsAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"harness",
+"model",
+"reason",
+"until"
+],
+"additionalProperties": false
+},
+"recentResets": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"runnerId": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"model": {
+"type": [
+"string",
+"null"
+]
+},
+"reason": {
+"type": "string",
+"enum": [
+"out_of_quota",
+"rate_limited",
+"login_refused",
+"failed_to_start"
+]
+},
+"reportedResetAt": {
+"type": "string",
+"format": "date-time"
+},
+"reportedAt": {
+"type": "string",
+"format": "date-time"
+},
+"attemptId": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"runnerId",
+"harness",
+"model",
+"reason",
+"reportedResetAt",
+"reportedAt",
+"attemptId"
+],
+"additionalProperties": false
+}
+},
+"estimatedWindow": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"lengthMs": {
+"type": "number",
+"minimum": 0
+},
+"label": {
+"type": "string",
+"enum": [
+"estimated"
+]
+},
+"gapCount": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"lengthMs",
+"label",
+"gapCount"
+],
+"additionalProperties": false
+},
+"usageSinceLastReset": {
+"type": [
+"object",
+"null"
+],
+"properties": {
+"inputTokens": {
+"type": "number",
+"minimum": 0
+},
+"outputTokens": {
+"type": "number",
+"minimum": 0
+},
+"cachedTokens": {
+"type": "number",
+"minimum": 0
+},
+"totalTokens": {
+"type": "number",
+"minimum": 0
+},
+"priceUsd": {
+"type": [
+"number",
+"null"
+],
+"minimum": 0
+},
+"pricedAttempts": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"unpricedAttempts": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"attemptCount": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"inputTokens",
+"outputTokens",
+"cachedTokens",
+"totalTokens",
+"priceUsd",
+"pricedAttempts",
+"unpricedAttempts",
+"attemptCount"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runnerId",
+"runnerName",
+"harness",
+"model",
+"account",
+"currentHold",
+"recentResets",
+"estimatedWindow",
+"usageSinceLastReset"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"workspaceId",
+"accountGrouping",
+"accountIdentity",
+"items"
 ],
 "additionalProperties": false
 },

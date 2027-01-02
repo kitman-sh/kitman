@@ -31,6 +31,9 @@ import { FindingRoutes } from './routes/findings'
 import { LoopRoutes } from './routes/loops'
 import { InputDefaultRoutes } from './routes/input-defaults'
 import { ModelProfileRoutes } from './routes/model-profiles'
+import { ModelPriceRoutes } from './routes/model-prices'
+import { BudgetRoutes } from './routes/budgets'
+import { QuotaRoutes } from './routes/quota'
 import { AgentRuleRoutes } from './routes/agent-rules'
 import { ExperimentRoutes } from './routes/experiments'
 import { AgentResolveRoutes } from './routes/agent-resolve'
@@ -91,6 +94,9 @@ export const KitmanApiRoutes = new Elysia()
   .use(ReleaseTriggerRoutes)
   .use(InputDefaultRoutes)
   .use(ModelProfileRoutes)
+  .use(ModelPriceRoutes)
+  .use(BudgetRoutes)
+  .use(QuotaRoutes)
   .use(AgentRuleRoutes)
   .use(ExperimentRoutes)
   .use(AgentResolveRoutes)

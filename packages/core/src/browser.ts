@@ -38,6 +38,32 @@ export { AgentEfforts } from './loop-layers'
 export { antigravityRejectsEffort } from './model-profile'
 
 export {
+  BudgetFactFields,
+  BudgetPeriods,
+  BudgetRevisionActions,
+  budgetFactCompanionNames,
+  budgetFactDefinition,
+  budgetFactsForStatus,
+  budgetUtcPeriodBounds,
+  computeBudgetSpend,
+  effectiveBudgets,
+  formatBudgetMatch,
+  normalizeBudgetMatch,
+  parseBudgetFactName
+} from './budget'
+
+export {
+  MODEL_PRICE_CATALOGUE_VERSION,
+  ModelPriceCatalogue,
+  ModelPriceSourceLayers,
+  ModelPriceTokenClasses,
+  canonicalPriceModelId,
+  resolveCatalogueModelPrice,
+  resolveEffectiveModelPrice,
+  resolveModelContextWindow
+} from './model-price'
+
+export {
   AgentRuleInstructionModes,
   buildAgentRuleFactCatalogue,
   formatAgentRuleFlag,
@@ -260,3 +286,11 @@ export type {
   RoutingPreviewCell,
   RoutingPreviewMatrix
 } from './model-routing'
+
+export {
+  QuotaAccountIdentityUnavailable,
+  QuotaAccountLabel,
+  QuotaEstimateLabel,
+  estimateQuotaWindow,
+  formatQuotaWindowDuration
+} from './quota'

@@ -43,7 +43,7 @@ export const onboardingTask = (
   if (offerSurface) {
     const listed = frontends.length > 0 ? `: ${formatFrontends(frontends)}` : ''
     contextLines.push(
-      `Kitman found frontend app(s) in ${named} with no Surface declared in its Repository Profile${listed}. Ask the person with a Question whether to add a Surface before writing one, and call declineSurfaceOffer if they decline.`
+      `Kitman found frontend app(s) in ${named} with no Surface declared in its Repository Profile${listed}. Ask the person with a Question whether to add a Surface before writing one.`
     )
   }
 
@@ -59,7 +59,7 @@ export const onboardingTask = (
       ? [
           'Ask the person with a Question whether to add a Surface (recommended), naming the published capture packages and "Something else"',
           "On yes, declare a surfaces entry in kitman.config.ts with paths for the app's directory, a ready hook and the chosen capture package, and pass kitman surface run <name> -- true",
-          'On no, write no surface and call declineSurfaceOffer for the repository'
+          'On no, write no surface and say in the Output that the person declined, so that a Workspace owner or admin can stop the offer'
         ]
       : [])
   ]

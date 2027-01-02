@@ -730,4 +730,35 @@ contract('classificationInput', () => {
       expect(failingForgeSnap.excerpt).toBe('left_out')
     })
   )
+
+  it.effect('AC5: falls back to the shipped price catalogue contextWindow when Profile and Runner omit it', () =>
+    Effect.gen(function* () {
+      const headSha = '5'.repeat(40)
+
+      const runRow = yield* makeRunWithTask({
+        title: 'Catalogue context window fallback',
+        headRevision: headSha
+      })
+
+      yield* declareClassifierAgent(runRow.id, {
+        role: 'judge',
+        harness: 'antigravity',
+        model: 'gemini-4-neon-high',
+        toolless: true
+      })
+
+      const classifier = modelClassifier(['task.title', 'work.diff.excerpt'])
+
+      const snap = yield* run(
+        withDb(db =>
+          classificationInput(db, runRow, classifier, {
+            now,
+            forges: fakeForges(() => Effect.succeed({ baseSha: '0'.repeat(40), files: [] }))
+          })
+        )
+      )
+
+      expect(snap.budget.contextWindow).toBe(1_000_000)
+    })
+  )
 })

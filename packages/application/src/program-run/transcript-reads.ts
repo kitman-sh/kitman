@@ -13,7 +13,7 @@ import {
   tasks,
   transcriptEntries
 } from '@kitman/db'
-import { and, desc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
 import {
@@ -762,17 +762,24 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
       const count = Math.max(1, Math.min(100, Math.floor(request.count)))
       const candidateLimit = Math.max(count * 8, 50)
 
-      const baseRevisionExpr = sql<string | null>`coalesce(
-        ${changeRequests.mergedOnto},
-        (
-          select ${changeRequestObservations.baseSha}
-          from ${changeRequestObservations}
-          where ${changeRequestObservations.changeRequestId} = ${changeRequests.id}
-            and ${changeRequestObservations.baseSha} is not null
-          order by ${changeRequestObservations.observedAt} desc
-          limit 1
+      const latestBaseObs = db
+        .select({ baseSha: changeRequestObservations.baseSha })
+        .from(changeRequestObservations)
+        .where(
+          and(
+            isNull(changeRequests.mergedOnto),
+            eq(changeRequestObservations.changeRequestId, changeRequests.id),
+            isNotNull(changeRequestObservations.baseSha)
+          )
         )
-      )`
+        .orderBy(desc(changeRequestObservations.observedAt))
+        .limit(1)
+        .as('latest_base_obs')
+
+      const completedAtExpr =
+        sql<Date>`coalesce(${changeRequests.mergedAt}, ${tasks.completedAt}, ${tasks.updatedAt})`.mapWith(
+          tasks.updatedAt
+        )
 
       const rows = yield* db
         .select({
@@ -783,9 +790,9 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
           description: tasks.description,
           acceptanceCriteria: tasks.acceptanceCriteriaJson,
           repoBindingId: changeRequests.repoBindingId,
-          baseRevision: baseRevisionExpr,
+          baseRevision: sql<string | null>`coalesce(${changeRequests.mergedOnto}, ${latestBaseObs.baseSha})`,
           mergedChangeRequestId: changeRequests.id,
-          completedAt: sql<Date>`coalesce(${changeRequests.mergedAt}, ${tasks.completedAt}, ${tasks.updatedAt})`
+          completedAt: completedAtExpr
         })
         .from(tasks)
         .innerJoin(
@@ -793,6 +800,7 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
           and(eq(changeRequestTasks.taskId, tasks.id), isNull(changeRequestTasks.unlinkedAt))
         )
         .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+        .leftJoinLateral(latestBaseObs, isNull(changeRequests.mergedOnto))
         .where(
           and(
             eq(tasks.workspaceId, caller.workspaceId),
@@ -804,7 +812,7 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
               where ${changeRequestReviews.changeRequestId} = ${changeRequests.id}
                 and ${changeRequestReviews.outcome} = 'approved'
             )`,
-            sql`${baseRevisionExpr} is not null`
+            or(isNotNull(changeRequests.mergedOnto), isNotNull(latestBaseObs.baseSha))
           )
         )
         .orderBy(desc(sql`coalesce(${changeRequests.mergedAt}, ${tasks.completedAt}, ${tasks.updatedAt})`))

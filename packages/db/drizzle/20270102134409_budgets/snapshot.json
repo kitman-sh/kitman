@@ -1,0 +1,1041 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f6f05503-1857-4ae5-8244-5b9d47c8d05b",
+  "prevIds": [
+    "7dc07342-209b-4d95-bfb7-e742781f0958"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "budget_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.budget_revisions",
+        "n|tbl|public.budget_revisions",
+        "e|tbl|public.budget_revisions",
+        "n|rel|public.budget_revisions",
+        "n|type|public.budget_revisions",
+        "n|rel|public.budget_revisions_pkey",
+        "n|rel|public.budget_revisions_budget_revision_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "budgets"
+      ],
+      "writes": [
+        "s|tbl|public.budgets",
+        "n|tbl|public.budgets",
+        "e|tbl|public.budgets",
+        "n|rel|public.budgets",
+        "n|type|public.budgets",
+        "n|rel|public.budgets_pkey",
+        "n|rel|public.budgets_owner_name_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "budget_revisions",
+        "budget_revisions_owner_name_idx"
+      ],
+      "writes": [
+        "s|idx|public.budget_revisions_owner_name_idx",
+        "n|idx|public.budget_revisions_owner_name_idx",
+        "e|idx|public.budget_revisions_owner_name_idx",
+        "n|rel|public.budget_revisions_owner_name_idx"
+      ],
+      "reads": [
+        "n|tbl|public.budget_revisions",
+        "n|sch|public",
+        "n|col|public.budget_revisions.workspace_id",
+        "n|col|public.budget_revisions.team_id",
+        "n|col|public.budget_revisions.name",
+        "n|col|public.budget_revisions.revision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "budgets",
+        "budgets_workspace_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.budgets_workspace_team_idx",
+        "n|idx|public.budgets_workspace_team_idx",
+        "e|idx|public.budgets_workspace_team_idx",
+        "n|rel|public.budgets_workspace_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.budgets",
+        "n|sch|public",
+        "n|col|public.budgets.workspace_id",
+        "n|col|public.budgets.team_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budget_revisions"
+      ],
+      "writes": [
+        "s|fk|public.budget_revisions.budget_revisions_budget_id_budgets_id_fkey",
+        "n|fk|public.budget_revisions.budget_revisions_budget_id_budgets_id_fkey",
+        "e|fk|public.budget_revisions.budget_revisions_budget_id_budgets_id_fkey",
+        "n|con|public.budget_revisions.budget_revisions_budget_id_budgets_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budget_revisions",
+        "n|sch|public",
+        "n|tbl|public.budgets",
+        "n|sch|public",
+        "n|col|public.budget_revisions.budget_id",
+        "n|col|public.budgets.id",
+        "e|uniqueness|public.budgets.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budget_revisions"
+      ],
+      "writes": [
+        "s|fk|public.budget_revisions.budget_revisions_workspace_id_organizations_id_fkey",
+        "n|fk|public.budget_revisions.budget_revisions_workspace_id_organizations_id_fkey",
+        "e|fk|public.budget_revisions.budget_revisions_workspace_id_organizations_id_fkey",
+        "n|con|public.budget_revisions.budget_revisions_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budget_revisions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.budget_revisions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budget_revisions"
+      ],
+      "writes": [
+        "s|fk|public.budget_revisions.budget_revisions_team_id_teams_id_fkey",
+        "n|fk|public.budget_revisions.budget_revisions_team_id_teams_id_fkey",
+        "e|fk|public.budget_revisions.budget_revisions_team_id_teams_id_fkey",
+        "n|con|public.budget_revisions.budget_revisions_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budget_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.budget_revisions.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budget_revisions"
+      ],
+      "writes": [
+        "s|fk|public.budget_revisions.budget_revisions_team_workspace_fkey",
+        "n|fk|public.budget_revisions.budget_revisions_team_workspace_fkey",
+        "e|fk|public.budget_revisions.budget_revisions_team_workspace_fkey",
+        "n|con|public.budget_revisions.budget_revisions_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budget_revisions",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.budget_revisions.team_id",
+        "n|col|public.budget_revisions.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budgets"
+      ],
+      "writes": [
+        "s|fk|public.budgets.budgets_workspace_id_organizations_id_fkey",
+        "n|fk|public.budgets.budgets_workspace_id_organizations_id_fkey",
+        "e|fk|public.budgets.budgets_workspace_id_organizations_id_fkey",
+        "n|con|public.budgets.budgets_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budgets",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.budgets.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budgets"
+      ],
+      "writes": [
+        "s|fk|public.budgets.budgets_team_id_teams_id_fkey",
+        "n|fk|public.budgets.budgets_team_id_teams_id_fkey",
+        "e|fk|public.budgets.budgets_team_id_teams_id_fkey",
+        "n|con|public.budgets.budgets_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budgets",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.budgets.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "budgets"
+      ],
+      "writes": [
+        "s|fk|public.budgets.budgets_team_workspace_fkey",
+        "n|fk|public.budgets.budgets_team_workspace_fkey",
+        "e|fk|public.budgets.budgets_team_workspace_fkey",
+        "n|con|public.budgets.budgets_team_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.budgets",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.budgets.team_id",
+        "n|col|public.budgets.workspace_id",
+        "n|col|public.teams.id",
+        "n|col|public.teams.organization_id",
+        "e|uniqueness|public.teams.id.organization_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "budget_revisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "budgets",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "amount_usd",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "period",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "match_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "amount_usd",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "period",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "match_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "deleted_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_owner_name_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_workspace_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_budget_id_budgets_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "budget_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "budgets",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_team_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "team_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id",
+          "organization_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_budget_revision_unique",
+        "nameExplicit": true,
+        "columns": [
+          "budget_id",
+          "revision"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_owner_name_unique",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "team_id",
+          "name"
+        ],
+        "nullsNotDistinct": true,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_action_check",
+        "value": "\"action\" IN ('created', 'updated', 'deleted')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_amount_usd_positive_check",
+        "value": "\"amount_usd\" > 0 AND \"amount_usd\" < 'Infinity'::double precision",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_period_check",
+        "value": "\"period\" IN ('day', 'week', 'month')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budget_revisions",
+        "name": "budget_revisions_match_object_check",
+        "value": "\"match_json\" IS NULL OR jsonb_typeof(\"match_json\") = 'object'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_revision_check",
+        "value": "\"revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_amount_usd_positive_check",
+        "value": "\"amount_usd\" > 0 AND \"amount_usd\" < 'Infinity'::double precision",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_period_check",
+        "value": "\"period\" IN ('day', 'week', 'month')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_name_slug_check",
+        "value": "\"name\" ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "budgets",
+        "name": "budgets_match_object_check",
+        "value": "\"match_json\" IS NULL OR jsonb_typeof(\"match_json\") = 'object'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -115,6 +115,8 @@ import type {
   RunnerSummary,
   RunnerModelsList,
   RunnerModelsQuery,
+  QuotaView,
+  QuotaViewQuery,
   ModelProfile,
   ModelProfileCreate,
   ModelProfileDeleted,
@@ -124,6 +126,19 @@ import type {
   ModelProfileRestore,
   ModelProfileSaved,
   ModelProfileUpdate,
+  ModelPriceHistory,
+  ModelPriceHistoryQuery,
+  Budget,
+  BudgetDeleted,
+  BudgetHistory,
+  BudgetList,
+  BudgetQuery,
+  BudgetSetInput,
+  ModelPriceList,
+  ModelPriceListQuery,
+  ModelPriceOverrideInput,
+  ModelPriceShow,
+  ModelPriceShowQuery,
   Classifier,
   ClassifierCreate,
   ClassifierDeleted,
@@ -3289,20 +3304,28 @@ export class KitmanEffectClient {
   }
 
   /** Records that the Surface onboarding offer for a repository was declined (idempotent). */
-  declineSurfaceOffer(workspaceId: string, repoBindingId: string): Effect.Effect<RepoBinding, KitmanClientError> {
+  declineSurfaceOffer(
+    workspaceId: string,
+    repoBindingId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<RepoBinding, KitmanClientError> {
     return this.request(
       'declineSurfaceOffer',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/surface-offer/decline`,
-      { method: 'POST', headers: this.headers() }
+      { method: 'POST', ...this.decided(input) }
     )
   }
 
   /** Clears a previous refusal of the Surface onboarding offer for a repository (idempotent). */
-  reofferSurface(workspaceId: string, repoBindingId: string): Effect.Effect<RepoBinding, KitmanClientError> {
+  reofferSurface(
+    workspaceId: string,
+    repoBindingId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<RepoBinding, KitmanClientError> {
     return this.request(
       'reofferSurface',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/surface-offer/reoffer`,
-      { method: 'POST', headers: this.headers() }
+      { method: 'POST', ...this.decided(input) }
     )
   }
 
@@ -4197,7 +4220,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<AgentResolveResponse, KitmanClientError> {
     return this.request('resolveAgent', `/workspaces/${segment(workspaceId)}/agents/resolve`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4698,6 +4721,19 @@ export class KitmanEffectClient {
     })
   }
 
+  viewQuota(workspaceId: string, options: QuotaViewQuery = {}): Effect.Effect<QuotaView, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('viewQuota', `/workspaces/${segment(workspaceId)}/quota${query}`, {
+      headers: this.headers()
+    })
+  }
+
   listModelProfiles(
     workspaceId: string,
     options: ModelProfileQuery = {}
@@ -4729,7 +4765,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
     return this.request('createModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4741,7 +4777,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<ModelProfileSaved, KitmanClientError> {
     return this.request('updateModelProfile', `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4787,8 +4823,129 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/model-profiles/${segment(name)}/restore`,
       {
         method: 'POST',
-        headers: this.headers(),
+        headers: this.headers(true),
         body: JSON.stringify(input)
+      }
+    )
+  }
+
+  listModelPrices(
+    workspaceId: string,
+    options: ModelPriceListQuery = {}
+  ): Effect.Effect<ModelPriceList, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('listModelPrices', `/workspaces/${segment(workspaceId)}/prices${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showModelPrice(
+    workspaceId: string,
+    model: string,
+    options: ModelPriceShowQuery = {}
+  ): Effect.Effect<ModelPriceShow, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+
+    if (options.profile !== undefined) params.set('profile', options.profile)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('showModelPrice', `/workspaces/${segment(workspaceId)}/prices/${segment(model)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  overrideModelPrice(
+    workspaceId: string,
+    model: string,
+    input: ModelPriceOverrideInput
+  ): Effect.Effect<ModelPriceShow, KitmanClientError> {
+    return this.request('overrideModelPrice', `/workspaces/${segment(workspaceId)}/prices/${segment(model)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  modelPriceHistory(
+    workspaceId: string,
+    model: string,
+    options: ModelPriceHistoryQuery = {}
+  ): Effect.Effect<ModelPriceHistory, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.teamId !== undefined) params.set('teamId', options.teamId)
+
+    if (options.harness !== undefined) params.set('harness', options.harness)
+
+    if (options.profile !== undefined) params.set('profile', options.profile)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request(
+      'modelPriceHistory',
+      `/workspaces/${segment(workspaceId)}/prices/${segment(model)}/history${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  listBudgets(workspaceId: string, options: BudgetQuery = {}): Effect.Effect<BudgetList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listBudgets', `/workspaces/${segment(workspaceId)}/budgets${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  showBudget(workspaceId: string, name: string, options: BudgetQuery = {}): Effect.Effect<Budget, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('showBudget', `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  setBudget(workspaceId: string, name: string, input: BudgetSetInput): Effect.Effect<Budget, KitmanClientError> {
+    return this.request('setBudget', `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteBudget(
+    workspaceId: string,
+    name: string,
+    options: BudgetQuery = {}
+  ): Effect.Effect<BudgetDeleted, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('deleteBudget', `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}${query}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  budgetHistory(
+    workspaceId: string,
+    name: string,
+    options: BudgetQuery = {}
+  ): Effect.Effect<BudgetHistory, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request(
+      'budgetHistory',
+      `/workspaces/${segment(workspaceId)}/budgets/${segment(name)}/history${query}`,
+      {
+        headers: this.headers()
       }
     )
   }
@@ -4816,7 +4973,7 @@ export class KitmanEffectClient {
   createAgentRule(workspaceId: string, input: AgentRuleCreate): Effect.Effect<AgentRule, KitmanClientError> {
     return this.request('createAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4828,7 +4985,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<AgentRule, KitmanClientError> {
     return this.request('updateAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4867,7 +5024,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<AgentRule, KitmanClientError> {
     return this.request('restoreAgentRule', `/workspaces/${segment(workspaceId)}/agent-rules/${segment(id)}/restore`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -4875,7 +5032,7 @@ export class KitmanEffectClient {
   reorderAgentRules(workspaceId: string, input: AgentRuleReorder): Effect.Effect<AgentRuleList, KitmanClientError> {
     return this.request('reorderAgentRules', `/workspaces/${segment(workspaceId)}/agent-rules/reorder`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -5024,7 +5181,7 @@ export class KitmanEffectClient {
   createClassifier(workspaceId: string, input: ClassifierCreate): Effect.Effect<Classifier, KitmanClientError> {
     return this.request('createClassifier', `/workspaces/${segment(workspaceId)}/classifiers`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -5036,7 +5193,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<Classifier, KitmanClientError> {
     return this.request('updateClassifier', `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}`, {
       method: 'PATCH',
-      headers: this.headers(),
+      headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
@@ -5082,7 +5239,7 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/classifiers/${segment(name)}/restore`,
       {
         method: 'POST',
-        headers: this.headers(),
+        headers: this.headers(true),
         body: JSON.stringify(input)
       }
     )
@@ -5107,7 +5264,7 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/tags`,
       {
         method: 'POST',
-        headers: this.headers(),
+        headers: this.headers(true),
         body: JSON.stringify(input)
       }
     )

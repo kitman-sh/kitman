@@ -16,10 +16,12 @@ import {
   type TaskPriority
 } from '@kitman/core'
 import { isOneOf } from '@kitman/core/runtime-type'
+import { currentDate } from '@kitman/core/time'
 import { labels, repoBindings, runs, taskLabels, tasks, taskTypes, type ProgramStepLaunch } from '@kitman/db'
 import { priorityFromValue } from '@kitman/tasks/domain'
 import { asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { computeEffectiveBudgetFacts } from './budget'
 import { ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import { diffStatFor } from './run-diff-stat-records'
@@ -28,6 +30,7 @@ type Reader = Pick<Transaction, 'select' | 'execute'>
 
 /** Context passed to extensible Fact namespace providers (`work.*`, `tag.*`, `budget.*`). */
 export interface StepFactContext {
+  readonly now?: Date | undefined
   readonly run: {
     readonly id: string
     readonly workspaceId: string
@@ -170,7 +173,30 @@ export const workFactProvider: FactNamespaceProvider = {
     })
 }
 
-export const defaultFactRegistry: FactRegistry = createFactRegistry([workFactProvider])
+/**
+ * Built-in provider for the `budget.*` Fact namespace (KIT-850):
+ * computes `budget.<name>.{spent,remaining,spent_share,complete,unpriced}` for every effective
+ * Budget (Team shadows Workspace) over the current calendar UTC period at Step start.
+ */
+export const budgetFactProvider: FactNamespaceProvider = {
+  namespace: 'budget',
+  definitions: {},
+  compute: (tx, context) =>
+    Effect.gen(function* () {
+      const now = context.now ?? (yield* currentDate)
+
+      return yield* computeEffectiveBudgetFacts(
+        tx,
+        {
+          workspaceId: context.run.workspaceId,
+          ...(context.run.teamId === null ? undefined : { teamId: context.run.teamId })
+        },
+        now
+      )
+    })
+}
+
+export const defaultFactRegistry: FactRegistry = createFactRegistry([workFactProvider, budgetFactProvider])
 
 export type StepFactsTarget =
   | {
@@ -189,6 +215,7 @@ export type StepFactsTarget =
       readonly role: string
       readonly loopRound?: number | undefined
       readonly existingFacts?: FactSnapshot | undefined
+      readonly now?: Date | undefined
     }
 
 /**
@@ -385,7 +412,10 @@ export const stepFacts = (
 
     const extensions: Record<string, FactValue> = {}
 
+    const now = 'now' in step && step.now !== undefined ? step.now : yield* currentDate
+
     const context: StepFactContext = {
+      now,
       run,
       step: {
         id: step.id,

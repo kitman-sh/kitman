@@ -261,6 +261,8 @@ function mintSharedPairing() {
             @removed="runnerRemoved"
             @load-more-teams="teamDirectory.loadMore()"
           />
+
+          <RunnerQuotaSection />
         </div>
       </template>
     </UDashboardPanel>

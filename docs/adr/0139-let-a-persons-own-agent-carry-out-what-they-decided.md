@@ -13,7 +13,7 @@ Kitman already tells agents apart by their credential. A delegated Agent Auth se
 
 ## Decision
 
-- **The person's own agent may carry out these decisions:** accepting and rejecting a Mission Proposal; turning a PM on and off, and asking a Vision's PM to shape; adding, changing and removing a Vision's measures; giving, changing and ending a Mission's delivery grant (since KIT-1638). It is a delegated Agent Auth session calling without a step credential.
+- **The person's own agent may carry out these decisions:** accepting and rejecting a Mission Proposal; turning a PM on and off, and asking a Vision's PM to shape; adding, changing and removing a Vision's measures; giving, changing and ending a Mission's delivery grant (since KIT-1638); declining Kitman's offer to add a Surface to a repository, and having it offered again (since KIT-1148). It is a delegated Agent Auth session calling without a step credential.
 - **It sends what the person said**, in their own words, as `personsWords`. Without them the call is refused with `persons_words_missing`, which says what to send and to ask the person first. Words that hold a secret are refused, as Kitman keeps them.
 - **The person decides, not the agent.** Kitman checks what that person may do, so an agent of someone who could not decide it is refused as they are. The person leads the Mission they accept and owns the PM Run they turn on.
 - **Kitman takes the agent's word.** It cannot check that the person said it. So each such decision is an audit event with the person, the agent, its session and the words, shown as "<person>, through <agent>". A PM Run's page names the agent too.

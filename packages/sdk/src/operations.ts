@@ -2085,19 +2085,19 @@ const operationSpecs: readonly OperationSpec[] = [
   },
   {
     name: 'declineSurfaceOffer',
-    parameters: ['workspaceId', 'repoBindingId'],
+    parameters: ['workspaceId', 'repoBindingId', ['input', false]],
     namespacePath: ['repoBindings', 'declineSurfaceOffer'],
     tags: ['repo-bindings'],
     summary:
-      'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it.'
+      'Records that the Surface onboarding offer for a repository was declined (idempotent). Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
   },
   {
     name: 'reofferSurface',
-    parameters: ['workspaceId', 'repoBindingId'],
+    parameters: ['workspaceId', 'repoBindingId', ['input', false]],
     namespacePath: ['repoBindings', 'reofferSurface'],
     tags: ['repo-bindings'],
     summary:
-      'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it.'
+      'Clears a previous refusal of the Surface onboarding offer for a repository so readiness offers it again (idempotent). Only a Workspace owner or admin may call it, in person or through their own agent, which sends personsWords.'
   },
   {
     name: 'removeRepoBinding',
@@ -3040,6 +3040,16 @@ const operationSpecs: readonly OperationSpec[] = [
       'For each Harness, the union of models offered by online Runners eligible for the Workspace or `options.teamId`, with which Runners offer each model and where the list is unknown.'
   },
   {
+    name: 'viewQuota',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['quota', 'view'],
+    tags: ['quota'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Per-Runner, per-bucket (harness, model) quota holds, reported reset events, median estimated window length, and token / price.usd usage over readable attempts since the last reported reset. Runners are counted as in `runners.models`.'
+  },
+  {
     name: 'listModelProfiles',
     parameters: ['workspaceId', ['options', false]],
     namespacePath: ['profiles', 'list'],
@@ -3094,6 +3104,85 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['profiles', 'restore'],
     tags: ['profiles'],
     summary: 'Restore a prior non-deleted revision of a Model Profile by writing a new restored revision.'
+  },
+  {
+    name: 'listModelPrices',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['prices', 'list'],
+    tags: ['prices'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List shipped model price catalogue entries with effective USD-per-1M-token prices and overrides.'
+  },
+  {
+    name: 'showModelPrice',
+    parameters: ['workspaceId', 'model', ['options', false]],
+    namespacePath: ['prices', 'show'],
+    tags: ['prices'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'Show the catalogue entry, effective per-field prices with source provenance, and matching overrides for a model.'
+  },
+  {
+    name: 'overrideModelPrice',
+    parameters: ['workspaceId', 'model', 'input'],
+    namespacePath: ['prices', 'override'],
+    tags: ['prices'],
+    summary:
+      'Set a revisioned Workspace or Team price override (USD per 1M tokens) for a model or Model Profile. 0 is allowed.'
+  },
+  {
+    name: 'modelPriceHistory',
+    parameters: ['workspaceId', 'model', ['options', false]],
+    namespacePath: ['prices', 'history'],
+    tags: ['prices'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List immutable price override revisions for a model within the Workspace or Team.'
+  },
+  {
+    name: 'listBudgets',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['budgets', 'list'],
+    tags: ['budgets'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List active Budgets with live current-period spend, remaining USD, spent_share, and completeness. Team Budgets shadow Workspace Budgets of the same name.'
+  },
+  {
+    name: 'showBudget',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['budgets', 'show'],
+    tags: ['budgets'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'Show an active Budget by name with live current-period spend status.'
+  },
+  {
+    name: 'setBudget',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['budgets', 'set'],
+    tags: ['budgets'],
+    summary:
+      'Create or update a revisioned Workspace or Team Budget. amountUsd is required and must be a finite number greater than 0.'
+  },
+  {
+    name: 'deleteBudget',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['budgets', 'delete'],
+    tags: ['budgets'],
+    summary: 'Delete an active Budget by appending a deleted revision; prior revisions remain readable.'
+  },
+  {
+    name: 'budgetHistory',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['budgets', 'history'],
+    tags: ['budgets'],
+    readOnly: true,
+    idempotent: true,
+    summary: 'List all immutable revisions of an Owner Budget, including deleted Budgets.'
   },
   {
     name: 'listAgentRules',

@@ -66,6 +66,7 @@ const seed = (visibility: 'workspace' | 'private' = 'workspace') =>
     const visionId = createId()
     const missionId = createId()
     const measureId = createId()
+    const repoBindingId = createId()
     const now = yield* currentDate
 
     yield* app.db(db =>
@@ -83,6 +84,16 @@ const seed = (visibility: 'workspace' | 'private' = 'workspace') =>
         yield* db
           .insert(missions)
           .values({ id: missionId, workspaceId, name: 'Standalone', leadId: owner.id, status: 'active' })
+        yield* db.insert(repoBindings).values({
+          id: repoBindingId,
+          workspaceId,
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          name: 'web',
+          defaultTargetBranch: 'main',
+          credentialRefsJson: [{ kind: 'none' }]
+        })
         yield* db.insert(visionMeasures).values({
           id: measureId,
           visionId,
@@ -111,7 +122,7 @@ const seed = (visibility: 'workspace' | 'private' = 'workspace') =>
 
     const own = yield* agentCredential(app.db, { userId: owner.id, name: 'Claude Code' })
 
-    return { owner, member, workspaceId, teamId, visionId, missionId, measureId, own }
+    return { owner, member, workspaceId, teamId, visionId, missionId, measureId, repoBindingId, own }
   })
 
 type Seeded = Effect.Success<ReturnType<typeof seed>>
@@ -173,6 +184,15 @@ const measureDecisions = ({ workspaceId, visionId, measureId }: Seeded): readonl
   ]
 }
 
+const surfaceOfferDecisions = ({ workspaceId, repoBindingId }: Seeded): readonly Decision[] => {
+  const offer = `/v1/workspaces/${workspaceId}/repo-bindings/${repoBindingId}/surface-offer`
+
+  return [
+    { name: 'declining a Surface', method: 'POST', path: `${offer}/decline` },
+    { name: 'having a Surface offered again', method: 'POST', path: `${offer}/reoffer` }
+  ]
+}
+
 const proposalDecisions = ({ proposalId, revisionId }: Effect.Success<ReturnType<typeof proposed>>) =>
   (['approve', 'apply', 'reject'] as const).map((action): Decision => ({
     name: `${action} of a mission Proposal`,
@@ -185,7 +205,8 @@ const everyDecision = (seeded: Seeded) =>
   Effect.map(proposed(seeded), proposal => [
     ...proposalDecisions(proposal),
     ...pmDecisions(seeded),
-    ...measureDecisions(seeded)
+    ...measureDecisions(seeded),
+    ...surfaceOfferDecisions(seeded)
   ])
 
 type Caller = { readonly bearer?: string; readonly headers?: Record<string, string>; readonly cookie?: string }
@@ -591,7 +612,13 @@ contract('A decision made through an agent is recorded and shown as that', () =>
 
         if (approve === undefined || apply === undefined) return yield* Effect.die('No decision')
 
-        const decisions = [approve, apply, ...pmDecisions(seeded), ...measureDecisions(seeded)]
+        const decisions = [
+          approve,
+          apply,
+          ...pmDecisions(seeded),
+          ...measureDecisions(seeded),
+          ...surfaceOfferDecisions(seeded)
+        ]
 
         for (const decision of decisions) yield* made(decision, yield* ownAgent(seeded, 'session-7'), personsWords)
 
@@ -602,6 +629,8 @@ contract('A decision made through an agent is recorded and shown as that', () =>
           'mission.pm_turned_on',
           'proposal_applied',
           'proposal_approved',
+          'surface_offer_declined',
+          'surface_offer_reopened',
           'vision.measure_added',
           'vision.measure_removed',
           'vision.measure_updated',

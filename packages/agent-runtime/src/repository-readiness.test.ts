@@ -193,6 +193,35 @@ export default defineRepository({
     })
   )
 
+  it.live('gives a config and what it extends one second together to evaluate', () =>
+    Effect.gen(function* () {
+      const busy = (body: string) => `import { defineRepository } from '@kitman-sh/sdk/repository'
+const end = Date.now() + 700
+while (Date.now() < end) {}
+export default defineRepository(${body})
+`
+
+      const surfaces = `surfaces: {
+    web: {
+      up: { command: 'bun run dev --port $PORT' },
+      ports: ['PORT'],
+      address: 'http://localhost:$PORT',
+      paths: ['apps/web/**']
+    }
+  }`
+
+      const alone = files({ 'kitman.config.ts': busy(`{ ${surfaces} }`) })
+
+      const extending = files({
+        'base.config.ts': busy('{}'),
+        'kitman.config.ts': busy(`{ extends: ['./base.config.ts'], ${surfaces} }`)
+      })
+
+      expect((yield* remoteChecks(alone.readText, '')).hasSurface).toBe(true)
+      expect((yield* remoteChecks(extending.readText, '')).hasSurface).toBe(false)
+    })
+  )
+
   it('detects supported frontends at any depth and ignores node_modules, vendor and build output', () => {
     const found = detectFrontendsFromPaths([
       'apps/next/next.config.mjs',
