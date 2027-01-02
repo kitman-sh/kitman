@@ -41,6 +41,7 @@ description: Short guides first, then every detail.
 - [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): Add model stages to Classifiers with budgeted inputs, visibility caching, privacy fences, `wait auto`, and human corrections.
 - [See](/docs/choose-and-measure-models/see): Inspect Choice Records, Review finding fates, Agent performance reports, and the Agents pages.
 - [Compare](/docs/choose-and-measure-models/compare): Measure models with Signals, run A/A and replay, paired, or shadow Experiments, read anytime-valid verdicts, and review Proposals.
+- [Roll out](/docs/choose-and-measure-models/roll-out): Run split and canary Experiments with guardrails and vetoes, inspect Runner quota windows and estimates, override model prices for `price.usd` verdicts, and route on Budgets as Facts.
 
 ## Run it
 

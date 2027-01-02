@@ -141,7 +141,7 @@ When a Step starts on candidate 1 and falls back to candidate 2, it counts under
 
 ## Use the Agents pages
 
-In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It has four tabs: **Agents** (`?tab=agents`, default), **Profiles** (`?tab=profiles`), **Classifiers** (`?tab=classifiers`), and **Rules** (`?tab=rules`). See [Override](/docs/choose-and-measure-models/override) for Model Profiles and unconditional rules, and [Route](/docs/choose-and-measure-models/route) for Classifiers and conditional rules.
+In the web app, open **Loops → Agents** (`/loops/-/agents`) to inspect resolved Agents for the Workspace layer or a selected Team. The route uses `/-/` so it doesn't collide with a Loop named `agents`. It has seven tabs: **Agents** (`?tab=agents`, default), **Profiles** (`?tab=profiles`), **Classifiers** (`?tab=classifiers`), **Rules** (`?tab=rules`), **Experiments** (`?tab=experiments`), **Prices** (`?tab=prices`), and **Budgets** (`?tab=budgets`). See [Override](/docs/choose-and-measure-models/override) for Model Profiles and unconditional rules, [Route](/docs/choose-and-measure-models/route) for Classifiers and conditional rules, [Compare](/docs/choose-and-measure-models/compare) for Experiments, and [Roll out](/docs/choose-and-measure-models/roll-out) for Prices and Budgets.
 
 Each row shows `Harness`, `Model`, `Effort`, and `Fallbacks`, plus `Extends` when set. Badges beside `Harness`, `Model`, `Effort`, and `Fallbacks` show the layer (`fieldLayers`) that supplied each value: `workspace` or `team`. `Extends` has no `fieldLayers` badge.
 

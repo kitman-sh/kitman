@@ -17,7 +17,7 @@ This page documents what runs on Kitman today:
 
 - Experiment designs for model comparison: `replay`, `paired`, and `shadow`.
 - Token usage Signals (`tokens.input`, `tokens.output`, `tokens.cache`), latency (`latency.ms`), availability (`served`, `failed.reason`, `holds.hit`, `attempts.to_serve`), quality (`finding_fates`), and agreement (`classifier.agreement`).
-- Tokens measure usage, not dollar price. Never treat token counts as dollar cost: dollar prices (`price.usd`), budgets, and live traffic-splitting model-routing designs (`split`, `canary`, `bandit`) are not shipped for model-routing verdicts yet. The `split`, `canary`, and `bandit` design names exist in the schema for `neighbourExamples` and `similar()` retrieval-mode trials only.
+- Tokens measure usage, not dollar price. Never treat token counts as dollar spend. For live-traffic `split` and `canary` Experiments, guardrails, vetoes, Runner quota views, the model price catalogue, `price.usd` verdicts, and Budgets as Facts, see [Roll out](/docs/choose-and-measure-models/roll-out). The `bandit` design name exists in the schema for `neighbourExamples` and `similar()` retrieval-mode trials only.
 - Training-data consent still gates every layer. No Experiment arm routes to a provider that trains on sent data until a Workspace admin accepts it in the Workspace Model Routing Policy.
 
 ## Signals and `signals.query`
@@ -420,3 +420,4 @@ Team-scoped calls pass `teamId` in the query string (for `GET`/`DELETE`) or JSON
 - [Route](/docs/choose-and-measure-models/route): route Agents by typed Facts, planned file paths, diff stats, static Classifiers, and conditional Agent Rules.
 - [Dynamic tags](/docs/choose-and-measure-models/dynamic-tags): add Classifier model stages, excerpt budgets, visibility caching, privacy fences, `wait auto`, and corrections.
 - [See](/docs/choose-and-measure-models/see): inspect Choice Records, **Why this model**, Review finding fates, and Agent performance reports.
+- [Roll out](/docs/choose-and-measure-models/roll-out): run `split` and `canary` Experiments with guardrails and vetoes, view Runner quota estimates, override model prices for `price.usd` verdicts, and route on Budgets as Facts.
